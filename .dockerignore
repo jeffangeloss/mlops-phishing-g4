@@ -1,0 +1,23 @@
+# La imagen solo necesita src/, params.yaml, contrato_datos.yaml, requirements-servicio.txt
+# y el modelo exportado en modelo/. Todo lo demás queda fuera: datos, credenciales,
+# entornos virtuales, registros locales de MLflow y documentación.
+.git
+.github
+.venv
+venv
+.env
+.env.*
+.dvc
+data
+mlflow.db
+mlruns
+mlartifacts
+resultados
+evidencias
+docs
+tests
+docker
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.DS_Store
