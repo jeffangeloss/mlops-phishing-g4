@@ -1,0 +1,90 @@
+# Aprobación humana (compuerta G6) de una versión candidata del modelo.
+#
+# La dispara a mano, desde la pestaña Actions (Aprobación G6 > Run workflow), un integrante
+# distinto de quien entrenó. Su usuario de GitHub queda como aprobador en el registro de
+# modelos de DagsHub, junto con el enlace a esta ejecución. Solo se aprueban versiones
+# entrenadas en el CI. Aprobar mueve el alias "preproduccion" a la versión elegida; para
+# revertir, se aprueba de nuevo una versión anterior.
+name: Aprobación G6
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Número de la versión del modelo en el registro
+        required: true
+        type: string
+      decision:
+        description: Decisión de la revisión
+        required: true
+        type: choice
+        options: [aprobar, rechazar]
+      motivo:
+        description: Motivo (obligatorio para rechazar)
+        required: false
+        type: string
+
+# Comparte el grupo con el CT: el registro de modelos no recibe dos cambios a la vez.
+concurrency:
+  group: registro-modelos
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  g6:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MLFLOW_TRACKING_URI: ${{ vars.MLFLOW_TRACKING_URI }}
+      MLFLOW_TRACKING_USERNAME: ${{ vars.DAGSHUB_USER }}
+      MLFLOW_TRACKING_PASSWORD: ${{ secrets.DAGSHUB_TOKEN }}
+      # Las entradas pasan por variables de entorno y no se insertan en los scripts,
+      # para que un texto escrito en el formulario no se ejecute como comando.
+      VERSION: ${{ inputs.version }}
+      DECISION: ${{ inputs.decision }}
+      MOTIVO: ${{ inputs.motivo }}
+      APROBADOR: ${{ github.actor }}
+      EVIDENCIA: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.lock
+
+      - name: Validar los datos del formulario
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+$ ]]; then
+            echo "::error::La versión debe ser un número entero."; exit 1
+          fi
+          if [[ "$DECISION" == "rechazar" && -z "${MOTIVO// /}" ]]; then
+            echo "::error::Rechazar una versión exige escribir el motivo."; exit 1
+          fi
+
+      - name: Instalar dependencias fijadas
+        run: python -m pip install --require-hashes --only-binary :all: --no-binary antlr4-python3-runtime -r requirements.lock
+
+      - name: Registrar la decisión G6
+        run: |
+          if [[ "$DECISION" == "aprobar" ]]; then
+            python src/compuertas.py aprobar --version "$VERSION" --aprobador "$APROBADOR" \
+              --exigir-ci --evidencia "$EVIDENCIA"
+          else
+            python src/compuertas.py rechazar --version "$VERSION" --aprobador "$APROBADOR" \
+              --motivo "$MOTIVO" --evidencia "$EVIDENCIA"
+          fi
+
+      - name: Estado del registro de modelos
+        if: always()
+        run: |
+          {
+            echo "## Aprobación G6: ${DECISION} la versión ${VERSION}, pedido de ${APROBADOR}"
+            echo
+            echo '```text'
+            python src/compuertas.py estado 2>/dev/null || echo "No se pudo leer el registro de modelos."
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
