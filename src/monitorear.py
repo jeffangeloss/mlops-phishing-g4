@@ -1,0 +1,183 @@
+"""Monitoreo operativo del servicio desplegado: disponibilidad, latencia, errores y volumen.
+
+Lo corre el workflow monitoreo.yml (todos los días y a pedido) contra el servicio de Render.
+
+1. Espera a que /salud responda con el modelo cargado. El plan gratuito de Render duerme el
+   servicio tras 15 minutos sin tráfico, así que esta espera mide también cuánto tarda en
+   despertar (disponibilidad).
+2. Envía una sonda: N solicitudes a /predecir con URL de prueba fijas, marcadas con la
+   cabecera X-Sonda para que el servicio no las sume al lote de deriva. La sonda cuenta las
+   fallas que el servicio no ve, como un 502 del proxy de Render o un corte de red.
+3. Lee /metricas (src/metricas_servicio.py), con el volumen, los errores y la latencia
+   medidos dentro del servicio, sin la red.
+4. Compara las cifras con los umbrales de monitoreo.yaml, escribe el resumen de la ejecución
+   y resultados/monitoreo.json, y termina con error si algún indicador supera su umbral. El
+   workflow queda entonces en rojo y GitHub lo avisa por correo.
+
+La precisión real del modelo no se mide aquí, porque exige URL con etiqueta verificada
+(informe, sección 4.4). La deriva de las entradas la mide src/deriva.py.
+
+Uso:
+  python src/monitorear.py --url https://mlops-phishing-staging.onrender.com [--n 30] [--entorno staging]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import yaml
+
+RAIZ = Path(__file__).resolve().parents[1]
+
+# URL fijas de la sonda: cinco con forma de sitio legítimo y cinco con rasgos de phishing.
+# El servicio no las visita; solo analiza el texto. No se evalúa si las clasifica bien.
+URLS_SONDA = [
+    "https://www.google.com",
+    "https://www.ulima.edu.pe/pregrado/ingenieria-de-sistemas",
+    "https://es.wikipedia.org/wiki/Aprendizaje_autom%C3%A1tico",
+    "https://github.com/features/actions",
+    "https://www.gob.pe/institucion/minsa/noticias",
+    "http://paypal-verificacion-cuenta.xyz/login.php?id=123",
+    "http://secure-update-banco.com.pe.verify-login.top/acceso",
+    "http://192.168.10.5/wp-admin/office365/index.html",
+    "https://appleid.apple.com.cuenta-bloqueada.info/recuperar",
+    "http://confirmar-pago-netflix.online/actualizar?usuario=1",
+]
+
+
+def cargar_umbrales(ruta: Path = RAIZ / "monitoreo.yaml") -> dict:
+    return yaml.safe_load(ruta.read_text(encoding="utf-8"))
+
+
+def evaluar(metricas: dict, sonda: dict, arranque_s: float | None, umbrales: dict) -> list[dict]:
+    """Indicadores que superan su umbral. Una lista vacía significa que el servicio está sano."""
+    problemas = []
+
+    def problema(indicador, valor, umbral):
+        problemas.append({"indicador": indicador, "valor": valor, "umbral": umbral})
+
+    if arranque_s is None or arranque_s > umbrales["arranque_max_s"]:
+        problema("disponibilidad", arranque_s, umbrales["arranque_max_s"])
+    tasa_max = umbrales["tasa_errores_servidor_max"]
+    if sonda["enviadas"] and sonda["fallidas"] / sonda["enviadas"] > tasa_max:
+        problema("tasa_errores_sonda", round(sonda["fallidas"] / sonda["enviadas"], 4), tasa_max)
+    pred = metricas.get("rutas", {}).get("/predecir")
+    if not pred or not pred["solicitudes"]:
+        problema("solicitudes_predecir", 0, "al menos 1")
+        return problemas
+    if pred["tasa_errores_servidor"] > tasa_max:
+        problema("tasa_errores_servidor", round(pred["tasa_errores_servidor"], 4), tasa_max)
+    p95 = pred["latencia_ms"]["p95"]
+    if p95 is None or p95 > umbrales["latencia_p95_max_ms"]:
+        problema("latencia_p95_ms", p95, umbrales["latencia_p95_max_ms"])
+    return problemas
+
+
+def pedir_json(url: str, cuerpo: dict | None = None, timeout: float = 30) -> tuple[int, dict]:
+    datos = None if cuerpo is None else json.dumps(cuerpo).encode()
+    req = urllib.request.Request(url, data=datos, method="POST" if datos else "GET",
+                                 headers={"Content-Type": "application/json", "X-Sonda": "monitoreo"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+
+
+def esperar_salud(base: str, max_s: float) -> tuple[float | None, dict]:
+    """Segundos hasta que /salud responde con el modelo cargado (None si no llega a tiempo)."""
+    inicio = time.monotonic()
+    salud: dict = {}
+    while time.monotonic() - inicio < max_s:
+        try:
+            codigo, salud = pedir_json(f"{base}/salud", timeout=60)
+            if codigo == 200 and salud.get("estado") == "ok":
+                return round(time.monotonic() - inicio, 1), salud
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
+            salud = {"error": str(e)}
+        time.sleep(5)
+    return None, salud
+
+
+def sondear(base: str, n: int) -> dict:
+    latencias, fallidas = [], 0
+    for i in range(n):
+        inicio = time.perf_counter()
+        try:
+            codigo, _ = pedir_json(f"{base}/predecir", {"url": URLS_SONDA[i % len(URLS_SONDA)]})
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+            codigo = None
+        if codigo == 200:
+            latencias.append((time.perf_counter() - inicio) * 1000)
+        else:
+            fallidas += 1
+    latencias.sort()
+    return {"enviadas": n, "fallidas": fallidas,
+            "latencia_cliente_ms": {"p50": round(latencias[len(latencias) // 2], 1) if latencias else None,
+                                    "max": round(latencias[-1], 1) if latencias else None}}
+
+
+def resumen_md(entorno: str, base: str, arranque_s, salud: dict, sonda: dict, metricas: dict,
+               umbrales: dict, problemas: list[dict]) -> str:
+    estado = "sin problemas" if not problemas else f"{len(problemas)} indicador(es) fuera de umbral"
+    lineas = [f"## Monitoreo de {entorno}: {estado}", "",
+              f"- Servicio: {base}, versión del modelo {salud.get('version_modelo', 'desconocida')} "
+              f"(exportada {salud.get('exportado_utc', 'sin dato')})",
+              f"- Disponibilidad: /salud respondió en {arranque_s if arranque_s is not None else 'más de'} s "
+              f"(umbral {umbrales['arranque_max_s']} s)",
+              f"- Sonda: {sonda['enviadas']} solicitudes, {sonda['fallidas']} fallidas; latencia vista "
+              f"desde el runner p50 {sonda['latencia_cliente_ms']['p50']} ms, máx. {sonda['latencia_cliente_ms']['max']} ms",
+              f"- Métricas del servicio desde {metricas.get('desde_utc', 'sin dato')} "
+              f"({metricas.get('segundos_activo', 'sin dato')} s activo), "
+              f"{metricas.get('solicitudes_total', 0)} solicitudes en total", "",
+              "| Ruta | Solicitudes | Exitosas | 4xx | 5xx | Tasa 5xx | p50 (ms) | p95 (ms) | p99 (ms) | Máx. (ms) |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
+    for ruta, r in sorted(metricas.get("rutas", {}).items()):
+        lat = r["latencia_ms"]
+        lineas.append(f"| `{ruta}` | {r['solicitudes']} | {r['exitosas']} | {r['errores_cliente']} | "
+                      f"{r['errores_servidor']} | {r['tasa_errores_servidor']:.2%} | {lat['p50']} | {lat['p95']} | "
+                      f"{lat['p99']} | {lat['max']} |")
+    lineas += ["", f"Umbrales (monitoreo.yaml): p95 de /predecir ≤ {umbrales['latencia_p95_max_ms']} ms y "
+                   f"tasa de errores del servidor ≤ {umbrales['tasa_errores_servidor_max']:.0%}."]
+    if problemas:
+        lineas += ["", "Indicadores fuera de umbral:", ""]
+        lineas += [f"- {p['indicador']}: {p['valor']} (umbral {p['umbral']})" for p in problemas]
+    return "\n".join(lineas) + "\n"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--url", required=True, help="URL base del servicio")
+    ap.add_argument("--n", type=int, default=30, help="solicitudes de la sonda a /predecir")
+    ap.add_argument("--entorno", default="staging")
+    args = ap.parse_args()
+    base, umbrales = args.url.rstrip("/"), cargar_umbrales()
+
+    arranque_s, salud = esperar_salud(base, umbrales["arranque_max_s"])
+    sonda = sondear(base, args.n) if arranque_s is not None else {
+        "enviadas": 0, "fallidas": 0, "latencia_cliente_ms": {"p50": None, "max": None}}
+    metricas = pedir_json(f"{base}/metricas")[1] if arranque_s is not None else {}
+    problemas = evaluar(metricas, sonda, arranque_s, umbrales)
+
+    texto = resumen_md(args.entorno, base, arranque_s, salud, sonda, metricas, umbrales, problemas)
+    print(texto)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+            f.write(texto)
+    salida = RAIZ / "resultados" / "monitoreo.json"
+    salida.parent.mkdir(parents=True, exist_ok=True)
+    salida.write_text(json.dumps({"entorno": args.entorno, "url": base, "arranque_s": arranque_s, "salud": salud,
+                                  "sonda": sonda, "metricas": metricas, "umbrales": umbrales,
+                                  "problemas": problemas}, ensure_ascii=False, indent=2), encoding="utf-8")
+    if problemas:
+        sys.exit(f"[monitoreo] {len(problemas)} indicador(es) fuera de umbral en {args.entorno}.")
+
+
+if __name__ == "__main__":
+    main()

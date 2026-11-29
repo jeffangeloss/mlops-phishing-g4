@@ -1,0 +1,7 @@
+# Umbrales del monitoreo operativo del servicio (src/monitorear.py y workflow monitoreo.yml).
+# Van aparte de params.yaml para que ajustarlos no dispare el entrenamiento continuo (CT).
+# La latencia es la que mide el propio servicio, sin la red. Su umbral sale de la medición
+# de staging en Render del 22-11-2026, con p95 de 88,3 ms en 200 solicitudes (docs/bitacora.md).
+latencia_p95_max_ms: 250          # p95 de las respuestas exitosas de /predecir, cerca de 3 veces el medido
+tasa_errores_servidor_max: 0.01   # errores 5xx sobre las solicitudes a /predecir, y fallas de la sonda
+arranque_max_s: 180               # el plan gratuito de Render tarda cerca de un minuto en despertar
