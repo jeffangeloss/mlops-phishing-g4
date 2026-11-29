@@ -1,0 +1,91 @@
+# Entrenamiento continuo (CT): entrena, registra y evalúa una versión candidata del modelo.
+#
+# Corre en develop cuando cambian los datos versionados o el código y los parámetros del
+# entrenamiento, y también a pedido desde la pestaña Actions (Run workflow).
+# En main no se reentrena: producción despliega la misma versión que ya pasó las
+# compuertas y la aprobación, sin volver a construirla.
+# No despliega nada: la versión queda con el alias "candidata" en el registro de modelos
+# de DagsHub y solo llega al servicio después de la aprobación humana (G6).
+#
+# Cada ejecución consume 1 de las 100 corridas del plan gratuito de DagsHub, por eso los
+# cambios de documentación, pruebas o workflows no la disparan.
+name: CT
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - "data/raw/*.dvc"
+      - "data/*.dvc"
+      - params.yaml
+      - contrato_datos.yaml
+      - dvc.yaml
+      - requirements.txt
+      - src/comun.py
+      - src/datos.py
+      - src/entrenar.py
+      - src/extractor.py
+      - src/modelo.py
+      - src/compuertas.py
+  workflow_dispatch:
+
+# Comparte el grupo con la aprobación G6: el registro de modelos no recibe dos cambios a la vez.
+concurrency:
+  group: registro-modelos
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  entrenar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MLFLOW_TRACKING_URI: ${{ vars.MLFLOW_TRACKING_URI }}
+      MLFLOW_TRACKING_USERNAME: ${{ vars.DAGSHUB_USER }}
+      MLFLOW_TRACKING_PASSWORD: ${{ secrets.DAGSHUB_TOKEN }}
+      # Queda en la etiqueta entrenado_por; G6 exige que apruebe otra persona.
+      POC_USUARIO: ${{ github.actor }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Instalar dependencias fijadas
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Pruebas antes de entrenar
+        run: pytest -q
+
+      - name: Credenciales del remoto de DVC
+        run: |
+          dvc remote modify origin --local auth basic
+          dvc remote modify origin --local user "$MLFLOW_TRACKING_USERNAME"
+          dvc remote modify origin --local password "$MLFLOW_TRACKING_PASSWORD"
+
+      - name: Descargar los datos versionados (dvc pull)
+        run: dvc pull data/raw/PhiUSIIL_Phishing_URL_Dataset.csv.dvc data/raw/legitimas_con_ruta.csv.dvc data/fuera_distribucion.csv.dvc
+
+      - name: Pipeline (G1, entrenamiento y registro, G3 a G5)
+        run: dvc repro
+
+      - name: Resumen de la corrida
+        run: python src/resumen_ci.py
+
+      - name: Guardar resultados de la corrida
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resultados-ct-${{ github.run_number }}
+          path: |
+            resultados/
+            data/huella.json
+            dvc.lock
+          if-no-files-found: warn
