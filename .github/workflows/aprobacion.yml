@@ -54,7 +54,7 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: requirements.lock
 
       - name: Validar los datos del formulario
         run: |
@@ -66,7 +66,7 @@ jobs:
           fi
 
       - name: Instalar dependencias fijadas
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install --require-hashes --only-binary :all: --no-binary antlr4-python3-runtime -r requirements.lock
 
       - name: Registrar la decisión G6
         run: |
