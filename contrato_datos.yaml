@@ -1,0 +1,43 @@
+# Contrato de datos del clasificador (compuerta G1).
+# Lo verifica src/datos.py antes de entrenar. Si una regla falla, el pipeline
+# se detiene y nadie entrena con datos que no cumplen el contrato.
+
+etiqueta:
+  columna: label
+  valores: [0, 1]
+  clase_positiva: 0          # phishing es la clase positiva en todas las métricas
+  nombres: {0: phishing, 1: legitima}
+
+# Columnas de entrada del Pipeline. El modelo recibe la URL y el extractor
+# (src/extractor.py) calcula las 20 características. El TLD y su probabilidad solo se
+# usan en el entrenamiento, para armar la tabla de referencia del extractor.
+entrada:
+  url: URL
+  tld: TLD
+  prob_tld: TLDLegitimateProb
+
+# Las 20 características léxicas de la URL, en el orden de las columnas del CSV
+# (el mismo orden de la reproducción en 03_Evaluacion_modelos/evidencia_phishing).
+# tipo: entero (conteo o longitud), binario (0 o 1) o real.
+# min y max son rangos lógicos de la característica, no los observados.
+caracteristicas:
+  URLLength:                  {tipo: entero, min: 1}
+  DomainLength:               {tipo: entero, min: 1}
+  IsDomainIP:                 {tipo: binario}
+  CharContinuationRate:       {tipo: real, min: 0, max: 1}
+  TLDLegitimateProb:          {tipo: real, min: 0, max: 1}
+  URLCharProb:                {tipo: real, min: 0, max: 1}
+  TLDLength:                  {tipo: entero, min: 1}
+  NoOfSubDomain:              {tipo: entero, min: 0}
+  HasObfuscation:             {tipo: binario}
+  NoOfObfuscatedChar:         {tipo: entero, min: 0}
+  ObfuscationRatio:           {tipo: real, min: 0, max: 1}
+  NoOfLettersInURL:           {tipo: entero, min: 0}
+  LetterRatioInURL:           {tipo: real, min: 0, max: 1}
+  NoOfDegitsInURL:            {tipo: entero, min: 0}
+  DegitRatioInURL:            {tipo: real, min: 0, max: 1}
+  NoOfEqualsInURL:            {tipo: entero, min: 0}
+  NoOfQMarkInURL:             {tipo: entero, min: 0}
+  NoOfAmpersandInURL:         {tipo: entero, min: 0}
+  NoOfOtherSpecialCharsInURL: {tipo: entero, min: 0}
+  SpacialCharRatioInURL:      {tipo: real, min: 0, max: 1}
