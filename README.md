@@ -2,7 +2,7 @@
 
 Implementación del proyecto final de MLOps del curso de DevOps (Universidad de Lima, ciclo 2026-2, Grupo 04). El repositorio lleva a la práctica la alternativa B que el grupo recomienda en la Exposición 01, con DVC, MLflow, GitHub Actions y FastAPI, sobre el clasificador CatBoost que detecta URL de phishing a partir de las 20 características léxicas del conjunto PhiUSIIL.
 
-> **Borrador.** La estructura y el pipeline base provienen de la prueba de concepto de la Exposición 01, y cada integrante sube, revisa y prueba la parte que le corresponde. El repositorio contiene todo el código del pipeline. Desde el 30-11-2026, GitHub Actions está activo, con un repositorio de DagsHub y servicios de staging y de producción en Render propios. Ya corren el CI, el CT y la aprobación G6, y el CD despliega en los dos servicios.
+> **Borrador.** La estructura y el pipeline base provienen de la prueba de concepto de la Exposición 01, y cada integrante sube, revisa y prueba la parte que le corresponde. El repositorio contiene todo el código del pipeline. Desde el 30-11-2026, GitHub Actions está activo, con un repositorio de DagsHub y servicios de staging y de producción en Render propios. Ya corren el CI, el CT y la aprobación G6, y el CD despliega en los dos servicios. La primera release, `v1.0`, entra a `main` el 30-11-2026.
 
 ## Estado del borrador
 
@@ -169,5 +169,4 @@ Aprobar mueve el alias `preproduccion` a la versión elegida. Para revertir, se 
 - En Render, el lote de deriva (`resultados/lote_servicio.csv`) queda en el disco de la instancia, que el plan gratuito borra al reiniciarla, así que la deriva del servicio desplegado todavía no se calcula. `src/deriva.py` funciona con la partición de prueba y con un lote local.
 - Los comentarios del código citan tablas y figuras del borrador previo del informe (Tabla 5, Tabla 9, Figura 7) que no coinciden con la numeración del informe de la Exposición 01. Se alinean cuando exista la numeración del informe final.
 - Las metas de G3 y G4 son las revisadas el 21-11-2026 (perfil equilibrado), porque las de la Exposición 01 (0,99 y 2 %) no se pueden cumplir a la vez con las 20 características léxicas. La tolerancia de G4 (30 %) es provisional y debe bajar con más datos o con características nuevas.
-- `main` todavía no recibe ninguna release y sigue en el commit inicial, así que el despliegue en producción se lanza a pedido en `develop`, y el CD que corre al fusionar una release en `main` aún no se prueba.
 - `docs/escenario_automatizado.md` todavía sale de los registros de GitHub Actions de `jeffangeloss/mlops-phishing`. Este repositorio ya tiene ejecuciones propias del CT, la aprobación G6, el CD y Monitoreo, pero el archivo aún no se regenera con `python src/metricas_pipeline.py`.
