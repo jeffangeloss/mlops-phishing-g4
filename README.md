@@ -2,11 +2,11 @@
 
 Implementación del proyecto final de MLOps del curso de DevOps (Universidad de Lima, ciclo 2026-2, Grupo 04). El repositorio lleva a la práctica la alternativa B que el grupo recomienda en la Exposición 01, con DVC, MLflow, GitHub Actions y FastAPI, sobre el clasificador CatBoost que detecta URL de phishing a partir de las 20 características léxicas del conjunto PhiUSIIL.
 
-> **Borrador.** La estructura y el pipeline base provienen de la prueba de concepto de la Exposición 01, y cada integrante sube, revisa y prueba la parte que le corresponde. El repositorio contiene todo el código del pipeline. Desde el 30-11-2026, GitHub Actions está activo, con un repositorio de DagsHub y un servicio de staging en Render propios, y ya corren el CI y el CT. El servicio de producción todavía no existe, así que el CD aún no despliega en producción.
+> **Borrador.** La estructura y el pipeline base provienen de la prueba de concepto de la Exposición 01, y cada integrante sube, revisa y prueba la parte que le corresponde. El repositorio contiene todo el código del pipeline. Desde el 30-11-2026, GitHub Actions está activo, con un repositorio de DagsHub y servicios de staging y de producción en Render propios. Ya corren el CI, el CT y la aprobación G6, y el CD despliega en los dos servicios.
 
 ## Estado del borrador
 
-La tabla describe lo que hace el código. En este repositorio, GitHub Actions ya corre el CI y el CT con el MLflow de DagsHub y tiene el secreto y la variable del staging de Render. El despliegue en producción espera a que exista su servicio en Render.
+La tabla describe lo que hace el código. En este repositorio, GitHub Actions ya corre el CI, el CT, la aprobación G6 y el CD, los tres últimos con el MLflow de DagsHub. Además, tiene los secretos y las variables de los servicios de staging y de producción en Render.
 
 | Capacidad | Herramienta | Estado |
 |---|---|---|
@@ -84,7 +84,7 @@ El repositorio sigue GitFlow. El código avanza por ramas y el modelo avanza por
 | `feature/<tarea>` | Una por integrante o por tarea, creada desde `develop`. Entra a `develop` después de traer lo último del equipo | CI |
 | `develop` | Integración y rama por defecto | CI y CT, que registra versiones `candidata` |
 | `release/<versión>` | Se crea desde `develop` para preparar una entrega y solo admite correcciones. Entra a `main` y vuelve a `develop` | CI |
-| `main` | Producción. Solo recibe `release/*` y `hotfix/*`, y cada entrega lleva su etiqueta (`v1.0`) | CD del modelo aprobado (pendiente) |
+| `main` | Producción. Solo recibe `release/*` y `hotfix/*`, y cada entrega lleva su etiqueta (`v1.0`) | CD del modelo aprobado |
 | `hotfix/<tema>` | Corrección urgente creada desde `main`. Vuelve a `main` y a `develop` | CI |
 
 El modelo pasa de `candidata` a `preproduccion` con la aprobación G6 y de `preproduccion` a `produccion` con el despliegue. En `main` no se reentrena, porque producción recibe la misma versión que ya pasó las compuertas y la aprobación.
@@ -149,7 +149,7 @@ El modelo no usa el umbral fijo de 0,5. Durante el entrenamiento se separa un 10
 
 ## Aprobar o rechazar una versión (G6)
 
-Una versión candidata llega al servicio solo con la aprobación explícita de un integrante distinto de quien la entrenó, y esa decisión queda en el registro de modelos con el usuario de GitHub de quien aprueba y el enlace a la ejecución que la registra.
+Una versión candidata llega a producción solo con la aprobación explícita de un integrante distinto de quien la entrenó, y esa decisión queda en el registro de modelos con el usuario de GitHub de quien aprueba y el enlace a la ejecución que la registra.
 
 1. Quien revisa abre la versión candidata en el MLflow de DagsHub, o el resumen de la ejecución del CT que la produjo, y comprueba sus métricas, sus compuertas y su linaje.
 2. En GitHub, entra a **Actions → Aprobación G6 → Run workflow**, escribe el número de versión y elige aprobar o rechazar. Para rechazar, escribe el motivo.
@@ -169,5 +169,5 @@ Aprobar mueve el alias `preproduccion` a la versión elegida. Para revertir, se 
 - En Render, el lote de deriva (`resultados/lote_servicio.csv`) queda en el disco de la instancia, que el plan gratuito borra al reiniciarla, así que la deriva del servicio desplegado todavía no se calcula. `src/deriva.py` funciona con la partición de prueba y con un lote local.
 - Los comentarios del código citan tablas y figuras del borrador previo del informe (Tabla 5, Tabla 9, Figura 7) que no coinciden con la numeración del informe de la Exposición 01. Se alinean cuando exista la numeración del informe final.
 - Las metas de G3 y G4 son las revisadas el 21-11-2026 (perfil equilibrado), porque las de la Exposición 01 (0,99 y 2 %) no se pueden cumplir a la vez con las 20 características léxicas. La tolerancia de G4 (30 %) es provisional y debe bajar con más datos o con características nuevas.
-- El repositorio todavía no tiene el secreto `RENDER_HOOK_PRODUCCION` ni la variable `RENDER_URL_PRODUCCION`, porque el servicio de producción en Render aún no existe, así que el CD de producción publica la imagen y termina con un aviso, sin desplegarla.
-- `docs/escenario_automatizado.md` sale de los registros de GitHub Actions de `jeffangeloss/mlops-phishing`, y se regenera con `python src/metricas_pipeline.py` cuando este repositorio tenga sus propias ejecuciones.
+- `main` todavía no recibe ninguna release y sigue en el commit inicial, así que el despliegue en producción se lanza a pedido en `develop`, y el CD que corre al fusionar una release en `main` aún no se prueba.
+- `docs/escenario_automatizado.md` todavía sale de los registros de GitHub Actions de `jeffangeloss/mlops-phishing`. Este repositorio ya tiene ejecuciones propias del CT, la aprobación G6, el CD y Monitoreo, pero el archivo aún no se regenera con `python src/metricas_pipeline.py`.
