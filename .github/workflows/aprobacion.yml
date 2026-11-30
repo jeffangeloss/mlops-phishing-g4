@@ -66,7 +66,7 @@ jobs:
           fi
 
       - name: Instalar dependencias fijadas
-        run: python -m pip install --require-hashes --only-binary :all: --no-binary antlr4-python3-runtime -r requirements.lock
+        run: python -m pip install --require-hashes --only-binary ':all:' --no-binary antlr4-python3-runtime -r requirements.lock
 
       - name: Registrar la decisión G6
         run: |

@@ -2,4 +2,4 @@
     autostage = true
     remote = origin
 ['remote "origin"']
-    url = https://dagshub.com/jeffangeloss/mlops-phishing.dvc
+    url = https://dagshub.com/jeffangeloss/mlops-phishing-g4.dvc
