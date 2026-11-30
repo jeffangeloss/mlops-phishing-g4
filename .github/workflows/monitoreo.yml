@@ -12,7 +12,7 @@ name: Monitoreo
 
 on:
   schedule:
-    - cron: "0 14 * * *"   # todos los días a las 09:00 de Lima
+    - cron: "30 22 * * *"  # todos los días a las 17:30 de Lima
   workflow_dispatch:
     inputs:
       entorno:
