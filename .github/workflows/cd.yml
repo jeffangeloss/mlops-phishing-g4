@@ -1,0 +1,157 @@
+# Despliegue continuo (CD) del servicio en Render.
+#
+# Construye la imagen con el modelo exportado, la prueba, la publica en GitHub Container
+# Registry (privado) y despliega exactamente esa imagen en Render, fijando su etiqueta con el
+# deploy hook. Así llega a Render la misma imagen que se probó ("construir una vez, promover
+# el mismo artefacto").
+#
+# Dos entornos, cada uno con su propio servicio de Render:
+# - staging: recibe la versión "candidata" (o la que se indique), para probarla antes de
+#   aprobarla en G6. Se lanza a pedido desde Actions.
+# - produccion: recibe solo una versión aprobada en G6 (alias "preproduccion" o la que se
+#   indique, que también debe estar aprobada). Corre al fusionar una release en main y a
+#   pedido. Tras desplegar, mueve el alias "produccion" del registro a esa versión.
+#
+# Revertir producción consiste en lanzar este workflow con el número de una versión
+# anterior aprobada. Si el servicio de Render del entorno todavía no existe, el workflow
+# publica la imagen y se detiene con un aviso.
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      entorno:
+        description: Entorno de destino
+        required: true
+        default: staging
+        type: choice
+        options: [staging, produccion]
+      version:
+        description: Versión del modelo (vacío = candidata en staging, preproduccion en producción)
+        required: false
+        type: string
+
+# Un solo despliegue a la vez por entorno.
+concurrency:
+  group: cd-${{ inputs.entorno || 'produccion' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write   # publicar la imagen en GitHub Container Registry
+
+jobs:
+  desplegar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment:
+      name: ${{ inputs.entorno || 'produccion' }}
+      url: ${{ steps.desplegar.outputs.url }}
+    env:
+      ENTORNO: ${{ inputs.entorno || 'produccion' }}
+      VERSION: ${{ inputs.version }}
+      REPO_IMAGEN: ghcr.io/${{ github.repository_owner }}/mlops-phishing-api
+      MLFLOW_TRACKING_URI: ${{ vars.MLFLOW_TRACKING_URI }}
+      MLFLOW_TRACKING_USERNAME: ${{ vars.DAGSHUB_USER }}
+      MLFLOW_TRACKING_PASSWORD: ${{ secrets.DAGSHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-servicio.txt
+
+      - name: Instalar dependencias
+        run: python -m pip install -r requirements-servicio.txt
+
+      - name: Validar la versión pedida
+        run: |
+          if [[ -n "$VERSION" && ! "$VERSION" =~ ^[0-9]+$ ]]; then
+            echo "::error::La versión debe ser un número entero."; exit 1
+          fi
+
+      - name: Exportar el modelo
+        run: |
+          if [[ "$ENTORNO" == "produccion" ]]; then
+            if [[ -n "$VERSION" ]]; then sel=(--version "$VERSION"); else sel=(--alias preproduccion); fi
+            python src/exportar_modelo.py "${sel[@]}" --destino modelo --exigir-aprobacion
+          else
+            if [[ -n "$VERSION" ]]; then sel=(--version "$VERSION"); else sel=(--alias candidata); fi
+            python src/exportar_modelo.py "${sel[@]}" --destino modelo
+          fi
+          v=$(python -c "import json; print(json.load(open('modelo/version.json'))['version'])")
+          e=$(python -c "import json; print(json.load(open('modelo/version.json'))['exportado_utc'])")
+          echo "MODELO_VERSION=$v" >> "$GITHUB_ENV"
+          echo "MODELO_EXPORTADO=$e" >> "$GITHUB_ENV"
+          echo "IMAGEN=$REPO_IMAGEN:v$v-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Construir y probar la imagen
+        run: |
+          docker build -f docker/Dockerfile -t "$IMAGEN" -t "$REPO_IMAGEN:$ENTORNO" .
+          docker run -d --name api -p 7860:7860 "$IMAGEN"
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:7860/salud > salud.json 2>/dev/null && break; sleep 2; done
+          cat salud.json
+          python -c "import json,os,sys; s=json.load(open('salud.json')); sys.exit(0 if s.get('estado')=='ok' and str(s.get('version_modelo'))==os.environ['MODELO_VERSION'] else 1)"
+          echo "Memoria del contenedor: $(docker stats --no-stream --format '{{.MemUsage}}' api)"
+          docker rm -f api
+
+      - name: Publicar la imagen en GitHub Container Registry
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGEN"
+          docker push "$REPO_IMAGEN:$ENTORNO"
+
+      - name: Desplegar en Render
+        id: desplegar
+        env:
+          HOOK_STAGING: ${{ secrets.RENDER_HOOK_STAGING }}
+          HOOK_PRODUCCION: ${{ secrets.RENDER_HOOK_PRODUCCION }}
+          URL_STAGING: ${{ vars.RENDER_URL_STAGING }}
+          URL_PRODUCCION: ${{ vars.RENDER_URL_PRODUCCION }}
+        run: |
+          if [[ "$ENTORNO" == "produccion" ]]; then export RENDER_HOOK="$HOOK_PRODUCCION" RENDER_URL="$URL_PRODUCCION"
+          else export RENDER_HOOK="$HOOK_STAGING" RENDER_URL="$URL_STAGING"; fi
+          if [[ -z "$RENDER_HOOK" || -z "$RENDER_URL" ]]; then
+            echo "::warning::La imagen $IMAGEN quedó publicada, pero el servicio de Render de $ENTORNO no está configurado (faltan su deploy hook o su URL)."
+            exit 0
+          fi
+          python src/desplegar_render.py --imagen "$IMAGEN" --version "$MODELO_VERSION" --exportado "$MODELO_EXPORTADO"
+
+      - name: Marcar la versión de producción en el registro
+        if: env.ENTORNO == 'produccion' && steps.desplegar.outputs.version != ''
+        working-directory: src
+        env:
+          URL_EJECUCION: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python - <<'EOF'
+          import os
+          from datetime import datetime, timezone
+          from comun import cargar_params, configurar_mlflow
+          params = cargar_params()
+          cliente = configurar_mlflow(params)
+          nombre, v = params["modelo"]["nombre_registro"], os.environ["MODELO_VERSION"]
+          cliente.set_registered_model_alias(nombre, "produccion", v)
+          cliente.set_model_version_tag(nombre, v, "desplegada_utc", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+          cliente.set_model_version_tag(nombre, v, "despliegue_evidencia", os.environ["URL_EJECUCION"])
+          print(f"Alias 'produccion' en la versión {v}")
+          EOF
+
+      - name: Resumen
+        if: always()
+        run: |
+          {
+            echo "## Despliegue en ${ENTORNO}"
+            echo
+            echo "- Imagen: \`${IMAGEN:-sin construir}\`"
+            echo "- Servicio: ${{ steps.desplegar.outputs.url || 'sin desplegar en Render' }}"
+            echo "- Versión del modelo: ${MODELO_VERSION:-sin exportar}"
+            echo
+            echo '```json'
+            cat modelo/version.json 2>/dev/null || echo '{}'
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
