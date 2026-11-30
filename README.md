@@ -122,7 +122,7 @@ El workflow **CD** construye la imagen con el modelo exportado, la prueba, la pu
 | staging | la versión `candidata` (o la que se indique) | a pedido, para probar el modelo antes de aprobarlo en G6 |
 | produccion | solo una versión aprobada en G6 | al fusionar una release en `main` y a pedido |
 
-La URL de cada servicio va en la variable `RENDER_URL_<ENTORNO>`. Es pública, así que cualquiera que la tenga puede consultar la API, pero la imagen, el código y el modelo siguen privados.
+La URL de cada servicio va en la variable `RENDER_URL_<ENTORNO>`. Es pública, así que cualquiera que la tenga puede consultar la API. El código de este repositorio también es público, pero la imagen y el modelo siguen privados, porque GitHub Container Registry y DagsHub no los entregan sin credenciales.
 
 El despliegue usa el deploy hook del servicio con la etiqueta exacta de la imagen y espera a que `/salud` sirva esa misma imagen, reconocible por la versión del modelo y por su marca `exportado_utc`, que cambia en cada construcción. La versión sola no basta, porque mientras arranca la imagen nueva Render sigue sirviendo la anterior. En producción mueve además el alias `produccion` del registro a esa versión. Para revertir, se lanza el workflow con el número de una versión anterior aprobada. Necesita, por entorno, el secreto `RENDER_HOOK_<ENTORNO>` y la variable `RENDER_URL_<ENTORNO>`. El plan gratuito se duerme tras 15 minutos sin tráfico y tarda cerca de un minuto en despertar, así que conviene abrir `/salud` antes de una demostración.
 
