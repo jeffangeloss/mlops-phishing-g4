@@ -34,9 +34,9 @@ RUN apt-get update \
 RUN useradd --create-home --uid 1000 servicio
 WORKDIR /app
 
-# Primero las dependencias, que cambian poco: así Docker reutiliza esta capa.
-COPY requirements-servicio.txt .
-RUN pip install -r requirements-servicio.txt
+# Primero las dependencias, que cambian poco (con hashes, solo ruedas): así Docker reutiliza esta capa.
+COPY requirements-servicio.lock .
+RUN pip install --require-hashes --only-binary :all: -r requirements-servicio.lock
 
 # Código, parámetros, contrato y el modelo exportado.
 COPY params.yaml contrato_datos.yaml ./

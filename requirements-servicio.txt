@@ -1,6 +1,9 @@
 # Dependencias de la imagen del servicio de inferencia (docker/Dockerfile).
 # Mismas versiones que requirements.txt, sin DVC ni el servidor de MLflow: mlflow-skinny
 # basta para cargar un modelo exportado, y deja la imagen más liviana.
+# La imagen y los workflows de CD e Imagen Docker instalan requirements-servicio.lock, generado desde
+# este archivo con: pip-compile --allow-unsafe --generate-hashes --output-file=requirements-servicio.lock requirements-servicio.txt
+# Hay que regenerar el lock cuando cambie una versión.
 pandas==2.3.3
 numpy==2.4.6
 scikit-learn==1.5.2

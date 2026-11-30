@@ -1,5 +1,7 @@
 """Pruebas de la evaluación de umbrales del monitoreo operativo (sin red)."""
-from monitorear import evaluar
+import pytest
+
+from monitorear import evaluar, url_base
 
 UMBRALES = {"latencia_p95_max_ms": 500, "tasa_errores_servidor_max": 0.01, "arranque_max_s": 180}
 
@@ -51,3 +53,13 @@ def test_fallas_que_el_servicio_no_ve_se_cuentan_en_la_sonda():
 def test_servicio_que_no_despierta_a_tiempo():
     assert indicadores(evaluar(resumen(), sonda(), None, UMBRALES)) == {"disponibilidad"}
     assert indicadores(evaluar(resumen(), sonda(), 181.0, UMBRALES)) == {"disponibilidad"}
+
+
+def test_url_base_acepta_https_y_local_y_rechaza_el_resto():
+    assert url_base("https://x.onrender.com") == "https://x.onrender.com"
+    assert url_base("https://x.onrender.com/") == "https://x.onrender.com"
+    assert url_base("http://127.0.0.1:7860") == "http://127.0.0.1:7860"
+    for mala in ("http://example.com", "ftp://x", "https://x.com/ruta", "https://x.com/?a=1",
+                 "https://user:pw@x.com", "https://@x.com", "https://x.com:abc", ""):
+        with pytest.raises(SystemExit):
+            url_base(mala)

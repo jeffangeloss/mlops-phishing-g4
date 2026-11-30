@@ -38,7 +38,7 @@ mlops-phishing/
 ├── params.yaml           semillas, partición, umbrales y rutas
 ├── monitoreo.yaml        umbrales del monitoreo operativo del servicio
 ├── requirements*.txt     dependencias con versiones fijadas (Python 3.11)
-└── requirements*.lock    las mismas versiones con sus hashes, para los workflows de aprobación y CT
+└── requirements*.lock    las mismas versiones con sus hashes, que instalan la imagen del servicio y los workflows de CI, CT, aprobación, Imagen Docker y CD
 ```
 
 ## Puesta en marcha
