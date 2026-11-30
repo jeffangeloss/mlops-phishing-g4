@@ -1,0 +1,22 @@
+# Configuración de src/construir_legitimas.py, que arma la versión 2 del dataset.
+#
+# En PhiUSIIL ninguna URL legítima tiene ruta, y el modelo aprende que una ruta indica
+# phishing (la compuerta G4 bloquea el 100 % de las URL legítimas con ruta). Para
+# corregirlo, el script toma dominios legítimos de la partición de ENTRENAMIENTO de
+# PhiUSIIL, lee su sitemap público y extrae URL reales con ruta de esos mismos sitios.
+#
+# Reglas para que la evaluación siga limpia:
+# - solo dominios de la partición de entrenamiento, nunca de la de prueba;
+# - ningún dominio de los sitios de G4 (fuentes_ood.yaml);
+# - las URL nuevas se agregan solo al entrenamiento, así la prueba original no cambia.
+#
+# El archivo resultante se versiona con DVC. Volver a correr el script más adelante puede
+# dar otras URL, porque los sitemaps cambian; la versión que se entrena es la de DVC.
+
+semilla: 42
+dominios_a_probar: 3000          # dominios legítimos de entrenamiento que se intentan leer (v3; la v2 usó 1000)
+urls_por_sitio: 15               # muestra máxima por sitio, para que ningún sitio domine
+hijos_maximos_por_indice: 3      # la v2 usó 2; un hijo más capta más blogs y documentación
+megabytes_maximos_por_archivo: 5
+segundos_por_peticion: 8
+peticiones_simultaneas: 48

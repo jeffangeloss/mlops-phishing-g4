@@ -1,0 +1,75 @@
+# Monitoreo operativo del servicio desplegado en Render.
+#
+# Despierta el servicio, le envía una sonda de solicitudes a /predecir y lee /metricas, que
+# el servicio calcula desde su arranque: volumen, errores del servidor y del cliente, y
+# latencia p50, p95 y p99 por ruta. Si la disponibilidad, la latencia o la tasa de errores
+# superan los umbrales de monitoreo.yaml, el workflow queda en rojo y GitHub avisa por correo.
+#
+# Corre una vez al día, para no gastar las horas del plan gratuito de Render: un ping cada
+# 15 minutos mantendría el servicio siempre despierto y consumiría casi las 750 horas del
+# mes, que se comparten con producción. Un entorno sin servicio configurado se omite.
+name: Monitoreo
+
+on:
+  schedule:
+    - cron: "0 14 * * *"   # todos los días a las 09:00 de Lima
+  workflow_dispatch:
+    inputs:
+      entorno:
+        description: Entorno que se monitorea
+        required: true
+        default: staging
+        type: choice
+        options: [staging, produccion]
+      solicitudes:
+        description: Solicitudes de la sonda a /predecir
+        required: false
+        default: "30"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  monitorear:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        entorno: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.entorno)) || fromJSON('["staging", "produccion"]') }}
+    env:
+      ENTORNO: ${{ matrix.entorno }}
+      SOLICITUDES: ${{ inputs.solicitudes || '30' }}
+      URL_STAGING: ${{ vars.RENDER_URL_STAGING }}
+      URL_PRODUCCION: ${{ vars.RENDER_URL_PRODUCCION }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependencias
+        run: python -m pip install --only-binary ':all:' pyyaml==6.0.3
+
+      - name: Medir el servicio
+        run: |
+          if [[ ! "$SOLICITUDES" =~ ^[0-9]+$ ]]; then
+            echo "::error::El número de solicitudes debe ser un entero."; exit 1
+          fi
+          if [[ "$ENTORNO" == "produccion" ]]; then url="$URL_PRODUCCION"; else url="$URL_STAGING"; fi
+          if [[ -z "$url" ]]; then
+            echo "::notice::El servicio de $ENTORNO todavía no está configurado en Render; no se monitorea."
+            exit 0
+          fi
+          python src/monitorear.py --entorno "$ENTORNO" --n "$SOLICITUDES"
+
+      - name: Guardar las cifras
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: monitoreo-${{ matrix.entorno }}
+          path: resultados/monitoreo.json
+          if-no-files-found: ignore
+          retention-days: 90

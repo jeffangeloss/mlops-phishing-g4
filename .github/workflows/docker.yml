@@ -1,0 +1,138 @@
+# Imagen del servicio: exporta un modelo del registro, construye la imagen y la prueba.
+#
+# Es la prueba de integración del servicio: arranca el contenedor como lo haría el
+# despliegue y comprueba /salud, /predecir con URL reales y /metricas. Corre cuando cambian el
+# Dockerfile, el código o las dependencias del servicio, y también a pedido, eligiendo el
+# alias o la versión del modelo. No publica la imagen; eso lo hará el despliegue (CD).
+name: Imagen Docker
+
+on:
+  push:
+    paths:
+      - docker/**
+      - requirements-servicio.txt
+      - requirements-servicio.lock
+      - src/servicio.py
+      - src/metricas_servicio.py
+      - src/extractor.py
+      - src/modelo.py
+      - src/comun.py
+      - src/exportar_modelo.py
+      - params.yaml
+      - contrato_datos.yaml
+      - .github/workflows/docker.yml
+  pull_request:
+    paths:
+      - docker/**
+      - requirements-servicio.txt
+      - requirements-servicio.lock
+      - src/servicio.py
+      - src/metricas_servicio.py
+      - src/extractor.py
+      - src/modelo.py
+      - src/comun.py
+      - src/exportar_modelo.py
+      - params.yaml
+      - contrato_datos.yaml
+      - .github/workflows/docker.yml
+  workflow_dispatch:
+    inputs:
+      alias:
+        description: Alias del modelo que se empaqueta (candidata, preproduccion)
+        required: false
+        default: candidata
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  construir-y-probar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MLFLOW_TRACKING_URI: ${{ vars.MLFLOW_TRACKING_URI }}
+      MLFLOW_TRACKING_USERNAME: ${{ vars.DAGSHUB_USER }}
+      MLFLOW_TRACKING_PASSWORD: ${{ secrets.DAGSHUB_TOKEN }}
+      ALIAS: ${{ inputs.alias || 'candidata' }}
+      IMAGEN: mlops-phishing-api:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-servicio.lock
+
+      - name: Instalar las dependencias del servicio
+        run: python -m pip install --require-hashes --only-binary ':all:' -r requirements-servicio.lock
+
+      - name: Exportar el modelo del registro
+        run: python src/exportar_modelo.py --alias "$ALIAS" --destino modelo
+
+      - name: Construir la imagen
+        run: docker build -f docker/Dockerfile -t "$IMAGEN" .
+
+      - name: Arrancar el contenedor
+        run: |
+          docker run -d --name api -p 7860:7860 "$IMAGEN"
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:7860/salud > salud.json 2>/dev/null; then break; fi
+            sleep 2
+          done
+          cat salud.json
+          python -c "import json,sys; s=json.load(open('salud.json')); sys.exit(0 if s.get('estado')=='ok' else 1)"
+
+      - name: Probar /predecir con URL reales
+        run: |
+          python - <<'EOF'
+          import json, urllib.request
+          casos = [("https://www.google.com", "legitima"),
+                   ("https://www.ulima.edu.pe/pregrado/ingenieria-de-sistemas", None),
+                   ("http://paypal-verificacion-cuenta.xyz/login.php?id=123", "phishing")]
+          filas = []
+          for url, esperada in casos:
+              req = urllib.request.Request("http://127.0.0.1:7860/predecir", method="POST",
+                                           data=json.dumps({"url": url}).encode(),
+                                           headers={"Content-Type": "application/json"})
+              r = json.load(urllib.request.urlopen(req, timeout=10))
+              assert r["clase"] in ("phishing", "legitima") and 0 <= r["probabilidad_phishing"] <= 1, r
+              assert len(r["caracteristicas"]) == 20, r
+              if esperada:
+                  assert r["clase"] == esperada, f"{url}: se esperaba {esperada} y respondió {r['clase']}"
+              filas.append(f"| `{url}` | {r['clase']} | {r['probabilidad_phishing']:.4f} |")
+          vacia = urllib.request.Request("http://127.0.0.1:7860/predecir", method="POST",
+                                         data=b'{"url": ""}', headers={"Content-Type": "application/json"})
+          try:
+              urllib.request.urlopen(vacia, timeout=10); raise AssertionError("una URL vacía debía rechazarse")
+          except urllib.error.HTTPError as e:
+              assert e.code == 422, e.code
+          m = json.load(urllib.request.urlopen("http://127.0.0.1:7860/metricas", timeout=10))
+          p = m["rutas"]["/predecir"]
+          assert (p["exitosas"], p["errores_cliente"], p["errores_servidor"]) == (3, 1, 0), p
+          assert p["latencia_ms"]["muestras"] == 3, p
+          print("GET /metricas ->", json.dumps(p))
+          with open("predicciones.md", "w") as f:
+              f.write("| URL | Clase | Probabilidad de phishing |\n|---|---|---|\n" + "\n".join(filas) + "\n")
+          print("\n".join(filas))
+          EOF
+
+      - name: Resumen
+        if: always()
+        run: |
+          {
+            echo "## Imagen del servicio"
+            echo
+            echo "Imagen \`$IMAGEN\`, tamaño $(docker image inspect "$IMAGEN" --format '{{.Size}}' 2>/dev/null | awk '{printf "%.0f MB", $1/1024/1024}')."
+            echo
+            echo '```json'
+            cat salud.json 2>/dev/null || echo '{"estado": "sin respuesta"}'
+            echo
+            echo '```'
+            cat predicciones.md 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Registros del contenedor si algo falla
+        if: failure()
+        run: docker logs api || true

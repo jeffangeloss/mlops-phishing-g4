@@ -1,0 +1,29 @@
+# Fuentes del conjunto fuera de distribución de la compuerta G4.
+#
+# Son sitios legítimos reconocidos que publican un sitemap (la lista XML de sus páginas).
+# src/construir_ood.py toma de cada uno URL reales con ruta, que es justo lo que falta en
+# las URL legítimas de PhiUSIIL (todas son un dominio sin ruta). Los TLD varían a propósito.
+#
+# El conjunto resultante se versiona con DVC (data/fuera_distribucion.csv.dvc). Volver a
+# correr el script más adelante puede dar otras URL, porque los sitemaps cambian; por eso
+# la versión que usa G4 es la que guarda DVC, no la que se descargaría hoy.
+
+semilla: 42
+urls_por_sitio: 50
+hijos_maximos_por_indice: 3      # en un índice de sitemaps, cuántos sitemaps hijos se leen
+megabytes_maximos_por_archivo: 20
+
+# Descartados el 21-11-2026. PUCP (pucp.edu.pe) presenta un certificado TLS que no se puede
+# verificar, y no se desactiva la verificación para leerlo. BCRP (bcrp.gob.pe) responde con
+# una página HTML en lugar de un sitemap.
+sitios:
+  - {nombre: Universidad de Lima, dominio: ulima.edu.pe, sitemap: "https://www.ulima.edu.pe/sitemap.xml"}
+  - {nombre: Gobierno del Perú, dominio: gob.pe, sitemap: "https://www.gob.pe/sitemaps/sitemap.xml.gz"}
+  - {nombre: MIT News, dominio: mit.edu, sitemap: "https://news.mit.edu/sitemap.xml"}
+  - {nombre: GOV.UK, dominio: gov.uk, sitemap: "https://www.gov.uk/sitemap.xml"}
+  - {nombre: Organización Mundial de la Salud, dominio: who.int, sitemap: "https://www.who.int/sitemaps/sitemapindex.xml"}
+  - {nombre: GitHub Blog, dominio: github.blog, sitemap: "https://github.blog/sitemap_index.xml"}
+  - {nombre: Apple, dominio: apple.com, sitemap: "https://www.apple.com/sitemap.xml"}
+  - {nombre: Red Hat, dominio: redhat.com, sitemap: "https://www.redhat.com/sitemap.xml"}
+  - {nombre: Kubernetes, dominio: kubernetes.io, sitemap: "https://kubernetes.io/sitemap.xml"}
+  - {nombre: MLflow, dominio: mlflow.org, sitemap: "https://mlflow.org/sitemap.xml"}
