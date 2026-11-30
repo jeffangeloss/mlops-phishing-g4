@@ -2,11 +2,11 @@
 
 Implementación del proyecto final de MLOps del curso de DevOps (Universidad de Lima, ciclo 2026-2, Grupo 04). El repositorio lleva a la práctica la alternativa B que el grupo recomienda en la Exposición 01, con DVC, MLflow, GitHub Actions y FastAPI, sobre el clasificador CatBoost que detecta URL de phishing a partir de las 20 características léxicas del conjunto PhiUSIIL.
 
-> **Borrador.** La estructura y el pipeline base provienen de la prueba de concepto de la Exposición 01, y cada integrante sube, revisa y prueba la parte que le corresponde. El repositorio ya contiene todo el código del pipeline, pero GitHub Actions sigue desactivado y todavía no tiene los secretos ni las variables de DagsHub y Render, así que sus workflows aún no corren aquí.
+> **Borrador.** La estructura y el pipeline base provienen de la prueba de concepto de la Exposición 01, y cada integrante sube, revisa y prueba la parte que le corresponde. El repositorio contiene todo el código del pipeline. Desde el 30-11-2026, GitHub Actions está activo, con un repositorio de DagsHub y un servicio de staging en Render propios, y ya corren el CI y el CT. El servicio de producción todavía no existe, así que el CD aún no despliega en producción.
 
 ## Estado del borrador
 
-La tabla describe lo que hace el código. Lo que depende de GitHub Actions, del MLflow de DagsHub o de Render se activa cuando el repositorio tenga sus workflows en marcha y sus secretos.
+La tabla describe lo que hace el código. En este repositorio, GitHub Actions ya corre el CI y el CT con el MLflow de DagsHub y tiene el secreto y la variable del staging de Render. El despliegue en producción espera a que exista su servicio en Render.
 
 | Capacidad | Herramienta | Estado |
 |---|---|---|
@@ -89,7 +89,7 @@ El repositorio sigue GitFlow. El código avanza por ramas y el modelo avanza por
 
 El modelo pasa de `candidata` a `preproduccion` con la aprobación G6 y de `preproduccion` a `produccion` con el despliegue. En `main` no se reentrena, porque producción recibe la misma versión que ya pasó las compuertas y la aprobación.
 
-Cada integrante integra su rama a `develop` después de traer lo último del equipo, así que su rama siempre contiene el trabajo de los demás. La protección de `main` y `develop`, que exige el job `pruebas` del CI en verde y rechaza el push directo, el push forzado y el borrado, queda pendiente hasta que GitHub Actions esté activo.
+Cada integrante integra su rama a `develop` después de traer lo último del equipo, así que su rama siempre contiene el trabajo de los demás. Desde el 30-11-2026, `develop` exige el job `pruebas` del CI en verde, y `main` exige además un pull request con una aprobación, por lo que no admite el push directo. Ninguna de las dos admite el push forzado ni el borrado, y la protección no se aplica a los administradores del repositorio.
 
 ```bash
 git switch -c feature/mi-tarea origin/develop
@@ -97,10 +97,11 @@ git switch -c feature/mi-tarea origin/develop
 git fetch origin
 git merge --no-edit origin/develop
 git push -u origin feature/mi-tarea
+# esperar a que el job pruebas quede en verde en la rama
 git push origin HEAD:develop
 ```
 
-Si GitHub rechaza el último push, `develop` ya tiene un commit que la rama no trae, y basta repetir el `git fetch` y el `git merge` antes de volver a subir.
+GitHub rechaza el último push si el job `pruebas` todavía no está en verde en ese commit o si `develop` ya tiene un commit que la rama no trae. En el segundo caso se repiten el `git fetch` y el `git merge`, se sube de nuevo la rama y se espera otra vez el job `pruebas` antes de subir a `develop`.
 
 ## Imagen Docker
 
@@ -168,5 +169,5 @@ Aprobar mueve el alias `preproduccion` a la versión elegida. Para revertir, se 
 - En Render, el lote de deriva (`resultados/lote_servicio.csv`) queda en el disco de la instancia, que el plan gratuito borra al reiniciarla, así que la deriva del servicio desplegado todavía no se calcula. `src/deriva.py` funciona con la partición de prueba y con un lote local.
 - Los comentarios del código citan tablas y figuras del borrador previo del informe (Tabla 5, Tabla 9, Figura 7) que no coinciden con la numeración del informe de la Exposición 01. Se alinean cuando exista la numeración del informe final.
 - Las metas de G3 y G4 son las revisadas el 21-11-2026 (perfil equilibrado), porque las de la Exposición 01 (0,99 y 2 %) no se pueden cumplir a la vez con las 20 características léxicas. La tolerancia de G4 (30 %) es provisional y debe bajar con más datos o con características nuevas.
-- GitHub Actions sigue desactivado, y el repositorio todavía no tiene los secretos `DAGSHUB_TOKEN`, `RENDER_HOOK_STAGING` y `RENDER_HOOK_PRODUCCION` ni las variables `DAGSHUB_USER`, `MLFLOW_TRACKING_URI`, `RENDER_URL_STAGING` y `RENDER_URL_PRODUCCION`, así que ningún workflow corre todavía.
+- El repositorio todavía no tiene el secreto `RENDER_HOOK_PRODUCCION` ni la variable `RENDER_URL_PRODUCCION`, porque el servicio de producción en Render aún no existe, así que el CD de producción publica la imagen y termina con un aviso, sin desplegarla.
 - `docs/escenario_automatizado.md` sale de los registros de GitHub Actions de `jeffangeloss/mlops-phishing`, y se regenera con `python src/metricas_pipeline.py` cuando este repositorio tenga sus propias ejecuciones.
