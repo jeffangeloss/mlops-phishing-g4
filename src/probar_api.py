@@ -5,25 +5,27 @@ entrenamiento), envía cada URL al servicio, que calcula sus 20 características
 extractor del modelo, y compara la respuesta con la etiqueta real.
 
 Uso (con el servicio levantado en otra terminal):
-  python src/probar_api.py [--n 3] [--url http://127.0.0.1:8000]
+  [URL_SERVICIO=http://127.0.0.1:8000] python src/probar_api.py [--n 3]
 """
 import argparse
+import os
 
 import httpx
 
 from comun import cargar_contrato, cargar_params, leer_datos, particionar
+from monitorear import url_base
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=3, help="filas por clase")
-    ap.add_argument("--url", default="http://127.0.0.1:8000")
     args = ap.parse_args()
+    base = url_base(os.environ.get("URL_SERVICIO", "http://127.0.0.1:8000"))
 
     try:
-        salud = httpx.get(f"{args.url}/salud", timeout=10).json()
+        salud = httpx.get(f"{base}/salud", timeout=10).json()
     except httpx.HTTPError:
-        raise SystemExit(f"No responde ningún servicio en {args.url}. Levántenlo antes en otra terminal con: "
+        raise SystemExit(f"No responde ningún servicio en {base}. Levántenlo antes en otra terminal con: "
                          "uvicorn servicio:app --app-dir src --port 8000")
     print("GET /salud ->", salud)
     if salud.get("estado") != "ok":
@@ -38,7 +40,7 @@ def main():
     for clase in (0, 1):
         for idx in y_prueba[y_prueba == clase].index[: args.n]:
             cuerpo = {"url": str(X_prueba.loc[idx, col_url])}
-            r = httpx.post(f"{args.url}/predecir", json=cuerpo, timeout=10).json()
+            r = httpx.post(f"{base}/predecir", json=cuerpo, timeout=10).json()
             ok = r["clase"] == nombres[clase]
             aciertos += ok
             print(f"fila {idx:>6}  real={nombres[clase]:<9} predicha={r['clase']:<9} "

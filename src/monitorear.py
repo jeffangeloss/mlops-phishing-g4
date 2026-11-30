@@ -18,7 +18,8 @@ La precisión real del modelo no se mide aquí, porque exige URL con etiqueta ve
 (informe, sección 4.4). La deriva de las entradas la mide src/deriva.py.
 
 Uso:
-  python src/monitorear.py --url https://mlops-phishing-staging.onrender.com [--n 30] [--entorno staging]
+  URL_STAGING=https://<servicio>.onrender.com python src/monitorear.py [--entorno staging] [--n 30]
+  URL_PRODUCCION=https://<servicio>.onrender.com python src/monitorear.py --entorno produccion
 """
 from __future__ import annotations
 
@@ -28,12 +29,14 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 import yaml
 
 RAIZ = Path(__file__).resolve().parents[1]
+HOSTS_LOCALES = {"127.0.0.1", "localhost"}
 
 # URL fijas de la sonda: cinco con forma de sitio legítimo y cinco con rasgos de phishing.
 # El servicio no las visita; solo analiza el texto. No se evalúa si las clasifica bien.
@@ -43,12 +46,26 @@ URLS_SONDA = [
     "https://es.wikipedia.org/wiki/Aprendizaje_autom%C3%A1tico",
     "https://github.com/features/actions",
     "https://www.gob.pe/institucion/minsa/noticias",
-    "http://paypal-verificacion-cuenta.xyz/login.php?id=123",
-    "http://secure-update-banco.com.pe.verify-login.top/acceso",
-    "http://192.168.10.5/wp-admin/office365/index.html",
+    "https://paypal-verificacion-cuenta.xyz/login.php?id=123",
+    "https://secure-update-banco.com.pe.verify-login.top/acceso",
+    "https://192.168.10.5/wp-admin/office365/index.html",
     "https://appleid.apple.com.cuenta-bloqueada.info/recuperar",
-    "http://confirmar-pago-netflix.online/actualizar?usuario=1",
+    "https://confirmar-pago-netflix.online/actualizar?usuario=1",
 ]
+
+
+def url_base(texto: str) -> str:
+    """URL base del servicio: https, o http solo en local; sin credenciales, ruta, consulta ni fragmento."""
+    partes = urllib.parse.urlsplit(texto.strip())
+    try:
+        puerto_ok = partes.port is None or partes.port > 0
+    except ValueError:  # puerto no numérico o fuera de rango
+        puerto_ok = False
+    if puerto_ok and (partes.scheme == "https" or (partes.scheme == "http" and partes.hostname in HOSTS_LOCALES)) \
+            and partes.hostname and "@" not in partes.netloc \
+            and partes.path in ("", "/") and not partes.query and not partes.fragment:
+        return f"{partes.scheme}://{partes.netloc}"
+    raise SystemExit(f"URL de servicio no válida: {texto!r}")
 
 
 def cargar_umbrales(ruta: Path = RAIZ / "monitoreo.yaml") -> dict:
@@ -153,11 +170,12 @@ def resumen_md(entorno: str, base: str, arranque_s, salud: dict, sonda: dict, me
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--url", required=True, help="URL base del servicio")
     ap.add_argument("--n", type=int, default=30, help="solicitudes de la sonda a /predecir")
-    ap.add_argument("--entorno", default="staging")
+    ap.add_argument("--entorno", choices=["staging", "produccion"], default="staging",
+                    help="la URL del servicio sale de URL_STAGING o URL_PRODUCCION")
     args = ap.parse_args()
-    base, umbrales = args.url.rstrip("/"), cargar_umbrales()
+    variable = "URL_PRODUCCION" if args.entorno == "produccion" else "URL_STAGING"
+    base, umbrales = url_base(os.environ.get(variable, "")), cargar_umbrales()
 
     arranque_s, salud = esperar_salud(base, umbrales["arranque_max_s"])
     sonda = sondear(base, args.n) if arranque_s is not None else {

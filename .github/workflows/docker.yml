@@ -11,6 +11,7 @@ on:
     paths:
       - docker/**
       - requirements-servicio.txt
+      - requirements-servicio.lock
       - src/servicio.py
       - src/metricas_servicio.py
       - src/extractor.py
@@ -24,6 +25,7 @@ on:
     paths:
       - docker/**
       - requirements-servicio.txt
+      - requirements-servicio.lock
       - src/servicio.py
       - src/metricas_servicio.py
       - src/extractor.py
@@ -61,10 +63,10 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: requirements-servicio.txt
+          cache-dependency-path: requirements-servicio.lock
 
       - name: Instalar las dependencias del servicio
-        run: python -m pip install -r requirements-servicio.txt
+        run: python -m pip install --require-hashes --only-binary ':all:' -r requirements-servicio.lock
 
       - name: Exportar el modelo del registro
         run: python src/exportar_modelo.py --alias "$ALIAS" --destino modelo

@@ -1,4 +1,4 @@
-# La imagen solo necesita src/, params.yaml, contrato_datos.yaml, requirements-servicio.txt
+# La imagen solo necesita src/, params.yaml, contrato_datos.yaml, requirements-servicio.lock
 # y el modelo exportado en modelo/. Todo lo demás queda fuera: datos, credenciales,
 # entornos virtuales, registros locales de MLflow y documentación.
 .git
