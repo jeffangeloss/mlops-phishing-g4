@@ -10,7 +10,8 @@
 #   aprobarla en G6. Se lanza a pedido desde Actions.
 # - produccion: recibe solo una versión aprobada en G6 (alias "preproduccion" o la que se
 #   indique, que también debe estar aprobada). Corre al fusionar una release en main y a
-#   pedido. Tras desplegar, mueve el alias "produccion" del registro a esa versión.
+#   pedido. Tras desplegar, mueve el alias "produccion" del registro a esa versión y
+#   actualiza la etiqueta "estado" de la versión que entra y de la que sale.
 #
 # Revertir producción consiste en lanzar este workflow con el número de una versión
 # anterior aprobada. Si el servicio de Render del entorno todavía no existe, el workflow
@@ -130,13 +131,19 @@ jobs:
           python - <<'EOF'
           import os
           from datetime import datetime, timezone
-          from comun import cargar_params, configurar_mlflow
+          from comun import (ALIAS_PREPRODUCCION, ALIAS_PRODUCCION, cargar_params, configurar_mlflow,
+                             estados_al_desplegar, version_con_alias)
           params = cargar_params()
           cliente = configurar_mlflow(params)
           nombre, v = params["modelo"]["nombre_registro"], os.environ["MODELO_VERSION"]
-          cliente.set_registered_model_alias(nombre, "produccion", v)
+          numero = lambda alias: getattr(version_con_alias(cliente, nombre, alias), "version", None)
+          estados = estados_al_desplegar(v, numero(ALIAS_PRODUCCION), numero(ALIAS_PREPRODUCCION))
+          cliente.set_registered_model_alias(nombre, ALIAS_PRODUCCION, v)
           cliente.set_model_version_tag(nombre, v, "desplegada_utc", datetime.now(timezone.utc).isoformat(timespec="seconds"))
           cliente.set_model_version_tag(nombre, v, "despliegue_evidencia", os.environ["URL_EJECUCION"])
+          for version, estado in estados.items():
+              cliente.set_model_version_tag(nombre, version, "estado", estado)
+              print(f"Etiqueta 'estado' de la versión {version}: {estado}")
           print(f"Alias 'produccion' en la versión {v}")
           EOF
 

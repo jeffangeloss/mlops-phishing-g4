@@ -30,6 +30,7 @@ RAIZ = Path(__file__).resolve().parent.parent
 # Alias del registro de modelos. MLflow 3 reemplaza los antiguos "stages" por alias.
 ALIAS_CANDIDATA = "candidata"
 ALIAS_PREPRODUCCION = "preproduccion"
+ALIAS_PRODUCCION = "produccion"
 
 # Archivos que definen el código de una corrida. Si alguno tiene cambios sin commit,
 # el commit registrado no describe lo que realmente corrió y el linaje queda incompleto.
@@ -271,6 +272,34 @@ def version_con_alias(cliente, nombre: str, alias: str):
         return cliente.get_model_version_by_alias(nombre, alias)
     except Exception:
         return None
+
+
+def estados_al_aprobar(aprobada, en_preproduccion, en_produccion) -> dict[str, str]:
+    """Etiquetas "estado" que cambian al aprobar una versión en G6.
+
+    La aprobada pasa a "preproduccion" y la que deja ese alias queda "archivada". La versión
+    que sirve producción conserva "produccion" hasta que el CD despliegue otra.
+    """
+    aprobada = str(aprobada)
+    produccion = None if en_produccion is None else str(en_produccion)
+    cambios = {aprobada: "produccion" if aprobada == produccion else "preproduccion"}
+    if en_preproduccion is not None and str(en_preproduccion) not in (aprobada, produccion):
+        cambios[str(en_preproduccion)] = "archivada"
+    return cambios
+
+
+def estados_al_desplegar(desplegada, en_produccion, en_preproduccion) -> dict[str, str]:
+    """Etiquetas "estado" que cambian al desplegar una versión en producción.
+
+    La desplegada pasa a "produccion". La que sale de producción vuelve a "preproduccion" si
+    todavía lleva ese alias, como en una reversión, y si no queda "archivada".
+    """
+    desplegada = str(desplegada)
+    cambios = {desplegada: "produccion"}
+    if en_produccion is not None and str(en_produccion) != desplegada:
+        sigue = en_preproduccion is not None and str(en_preproduccion) == str(en_produccion)
+        cambios[str(en_produccion)] = "preproduccion" if sigue else "archivada"
+    return cambios
 
 
 def linaje_completo(cliente, nombre: str, version: str) -> tuple[bool, list[str]]:

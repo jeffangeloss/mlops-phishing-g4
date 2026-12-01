@@ -1,5 +1,5 @@
 """Pruebas de las reglas de la compuerta G6 (aprobación humana) y del origen de la corrida."""
-from comun import origen_ejecucion
+from comun import estados_al_aprobar, origen_ejecucion
 from compuertas import motivo_no_aprobable
 
 
@@ -43,3 +43,14 @@ def test_origen_ci_con_enlace_a_la_ejecucion(monkeypatch):
     o = origen_ejecucion()
     assert o["origen"] == "ci"
     assert o["github_run_url"] == "https://github.com/u/r/actions/runs/42"
+
+
+def test_g6_archiva_la_anterior_pero_no_la_de_produccion():
+    # Flujo normal: la versión 1 sirve producción y G6 aprueba la 2.
+    assert estados_al_aprobar("2", "1", "1") == {"2": "preproduccion"}
+    # Sin producción, la que deja el alias "preproduccion" queda archivada.
+    assert estados_al_aprobar("3", "2", None) == {"3": "preproduccion", "2": "archivada"}
+
+
+def test_g6_de_nuevo_a_la_version_de_produccion_tras_una_reversion():
+    assert estados_al_aprobar("1", "2", "1") == {"1": "produccion", "2": "archivada"}

@@ -25,9 +25,9 @@ import json
 from datetime import datetime, timezone
 
 import pandas as pd
-from comun import (ALIAS_CANDIDATA, ALIAS_PREPRODUCCION, RAIZ, cargar_contrato, cargar_params,
-                   configurar_mlflow, escribir_json, leer_datos, linaje_completo,
-                   metricas_phishing, particionar, salir_con_error, version_con_alias)
+from comun import (ALIAS_CANDIDATA, ALIAS_PREPRODUCCION, ALIAS_PRODUCCION, RAIZ, cargar_contrato,
+                   cargar_params, configurar_mlflow, escribir_json, estados_al_aprobar, leer_datos,
+                   linaje_completo, metricas_phishing, particionar, salir_con_error, version_con_alias)
 
 import mlflow.sklearn  # después de comun, que configura variables de entorno de MLflow
 
@@ -197,9 +197,10 @@ def aprobar(args, params, cliente, nombre):
     cliente.set_model_version_tag(nombre, mv.version, "g6_fecha_utc", ahora())
     if args.evidencia:
         cliente.set_model_version_tag(nombre, mv.version, "g6_evidencia", args.evidencia)
-    cliente.set_model_version_tag(nombre, mv.version, "estado", "preproduccion")
-    if anterior is not None and anterior.version != mv.version:
-        cliente.set_model_version_tag(nombre, anterior.version, "estado", "archivada")
+    produccion = version_con_alias(cliente, nombre, ALIAS_PRODUCCION)
+    for v, e in estados_al_aprobar(mv.version, getattr(anterior, "version", None),
+                                   getattr(produccion, "version", None)).items():
+        cliente.set_model_version_tag(nombre, v, "estado", e)
     # Mover el alias es la promoción. Para revertir, se aprueba de nuevo una versión anterior.
     cliente.set_registered_model_alias(nombre, ALIAS_PREPRODUCCION, mv.version)
     print(f"[G6] Versión {mv.version} aprobada por {args.aprobador} y promovida a '{ALIAS_PREPRODUCCION}'"
@@ -223,7 +224,7 @@ def rechazar(args, params, cliente, nombre):
 
 def estado(args, params, cliente, nombre):
     alias = {}
-    for a in (ALIAS_CANDIDATA, ALIAS_PREPRODUCCION):
+    for a in (ALIAS_CANDIDATA, ALIAS_PREPRODUCCION, ALIAS_PRODUCCION):
         v = version_con_alias(cliente, nombre, a)
         if v is not None:
             alias.setdefault(v.version, []).append(a)

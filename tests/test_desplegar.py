@@ -1,6 +1,7 @@
 """Pruebas del despliegue en Render (sin red)."""
 from urllib.parse import parse_qs, urlsplit
 
+from comun import estados_al_desplegar
 from desplegar_render import sirve_la_version, url_del_hook
 
 HOOK = "https://api.render.com/deploy/srv-abc123?key=secreta"
@@ -35,3 +36,16 @@ def test_la_misma_version_de_una_imagen_anterior_no_cuenta_como_desplegada():
     nueva = {"estado": "ok", "version_modelo": "8", "exportado_utc": "2026-11-21T23:34:30+00:00"}
     assert not sirve_la_version(anterior, "8", "2026-11-21T23:34:30+00:00")
     assert sirve_la_version(nueva, "8", "2026-11-21T23:34:30+00:00")
+
+
+def test_despliegue_archiva_la_version_que_sale_de_produccion():
+    assert estados_al_desplegar("2", "1", "2") == {"2": "produccion", "1": "archivada"}
+
+
+def test_reversion_devuelve_a_preproduccion_la_version_que_sale():
+    assert estados_al_desplegar("1", "2", "2") == {"1": "produccion", "2": "preproduccion"}
+
+
+def test_redespliegue_y_primer_despliegue_solo_marcan_la_desplegada():
+    assert estados_al_desplegar("1", "1", "2") == {"1": "produccion"}
+    assert estados_al_desplegar(1, None, None) == {"1": "produccion"}
