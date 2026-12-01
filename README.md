@@ -2,16 +2,16 @@
 
 Implementación del proyecto final de MLOps del curso de DevOps (Universidad de Lima, ciclo 2026-2, Grupo 04). El repositorio lleva a la práctica la alternativa B que el grupo recomienda en la Exposición 01, con DVC, MLflow, GitHub Actions y FastAPI, sobre el clasificador CatBoost que detecta URL de phishing a partir de las 20 características léxicas del conjunto PhiUSIIL.
 
-> **Borrador.** La estructura y el pipeline base provienen de la prueba de concepto de la Exposición 01, y cada integrante sube, revisa y prueba la parte que le corresponde. El repositorio contiene todo el código del pipeline. Desde el 30-11-2026, GitHub Actions está activo, con un repositorio de DagsHub y servicios de staging y de producción en Render propios. Ya corren el CI, el CT y la aprobación G6, y el CD despliega en los dos servicios. La primera release, `v1.0`, entra a `main` el 30-11-2026.
+> La estructura y el pipeline base provienen de la prueba de concepto de la Exposición 01, y cada integrante sube, revisa y prueba la parte que le corresponde. El repositorio contiene todo el código del pipeline. Desde el 30-11-2026, GitHub Actions está activo, con un repositorio de DagsHub y servicios de staging y de producción en Render propios. Ya corren el CI, el CT y la aprobación G6, y el CD despliega en los dos servicios. La primera release, `v1.0`, entra a `main` el 30-11-2026.
 
-## Estado del borrador
+## Estado
 
 La tabla describe lo que hace el código. En este repositorio, GitHub Actions ya corre el CI, el CT, la aprobación G6 y el CD, los tres últimos con el MLflow de DagsHub. Además, tiene los secretos y las variables de los servicios de staging y de producción en Render.
 
 | Capacidad | Herramienta | Estado |
 |---|---|---|
 | Versionado de datos | DVC con remoto en DagsHub | Dataset versión 3, con PhiUSIIL más 24 565 URL legítimas con ruta de 1712 sitios, solo en entrenamiento. Git guarda solo sus referencias `.dvc`, y quien tiene acceso al remoto lo descarga con `dvc pull` |
-| Contrato de datos (compuerta G1) | `src/datos.py` y `contrato_datos.yaml` | Funciona, con pruebas en `tests/` |
+| Contrato de datos (compuerta G1) | `src/datos.py` y `contrato_datos.yaml` | Funciona, con pruebas en `tests/`. Además del contrato, comprueba que el md5 del CSV y el de las URL legítimas con ruta coincidan con los que registran sus archivos `.dvc` |
 | Entrenamiento y seguimiento de experimentos | CatBoost y MLflow | Registra cada corrida en el servidor compartido de DagsHub cuando existe `MLFLOW_TRACKING_URI`, y sin ella en la base local `mlflow.db` |
 | Registro de modelos y compuertas G3 a G5 | MLflow Model Registry y `src/compuertas.py` | Corren dentro del CT, con las metas revisadas del perfil equilibrado (G3 ≥ 0,98 y G4 ≤ 30 %), y dejan cada decisión como etiqueta de la versión en el registro |
 | Aprobación humana (G6) | GitHub Actions (`aprobacion.yml`) y `src/compuertas.py` | Aprueba desde Actions una persona distinta de quien entrena, y solo versiones entrenadas en el CI |
@@ -51,7 +51,7 @@ source .venv/bin/activate              # Windows: .venv\Scripts\Activate.ps1
 uv pip install -r requirements-dev.txt
 ```
 
-El CSV vive en el remoto de DVC en DagsHub, que es privado. Quien tiene acceso lo descarga con `dvc pull`, después de guardar su token en `.dvc/config.local`; quien no lo tiene copia `PhiUSIIL_Phishing_URL_Dataset.csv` a `data/raw/`, y la compuerta G1 comprueba que la huella coincida.
+El CSV vive en el remoto de DVC en DagsHub, que es privado. Quien tiene acceso lo descarga con `dvc pull`, después de guardar su token en `.dvc/config.local`; quien no lo tiene copia `PhiUSIIL_Phishing_URL_Dataset.csv` a `data/raw/`, y la compuerta G1 comprueba que su md5 coincida con el que registra `data/raw/PhiUSIIL_Phishing_URL_Dataset.csv.dvc`.
 
 Sin la variable `MLFLOW_TRACKING_URI`, el pipeline registra en la base local `mlflow.db` y no consume corridas de DagsHub. Para registrar en el servidor compartido se cargan las variables de `.env` (ver `.env.example`) con `set -a && source .env && set +a`.
 
@@ -132,6 +132,7 @@ El informe pide registrar la latencia, la tasa de errores, el volumen de solicit
 
 - **En el servicio.** Un middleware mide cada solicitud, y `/metricas` expone el volumen por ruta, los errores del servidor (5xx) separados de los del cliente (4xx) y la latencia p50, p95 y p99 de las últimas 1000 respuestas exitosas de cada ruta. Las cifras cuentan desde el último arranque, así que en el plan gratuito de Render se reinician cada vez que el servicio despierta. Cada solicitud queda además en el registro del servicio con su ruta, su código y su duración, sin la URL.
 - **En GitHub Actions.** El workflow **Monitoreo** está programado todos los días a las 17:30 de Lima y corre también a pedido. Despierta el servicio, le envía una sonda de 30 solicitudes a `/predecir`, lee `/metricas` y compara las cifras con `monitoreo.yaml`. Si el servicio no despierta a tiempo o si la latencia o la tasa de errores superan su umbral, el workflow queda en rojo y GitHub avisa por correo. La sonda marca sus solicitudes con la cabecera `X-Sonda`, y el servicio no las suma al lote de deriva.
+- **En el CT.** Cada ejecución del CT corre `python src/deriva.py --lote prueba` como control y deja el PSI de URLLength y NoOfSubDomain en el resumen de la ejecución. Esa deriva compara la partición de prueba con la de entrenamiento, así que confirma que el cálculo funciona, pero no mide el tráfico del servicio.
 
 | Indicador | Umbral | Fuente |
 |---|---|---|
@@ -157,6 +158,8 @@ Una versión candidata llega a producción solo con la aprobación explícita de
 
 Aprobar mueve el alias `preproduccion` a la versión elegida, cuya etiqueta `estado` pasa a `preproduccion`, mientras la versión que deja el alias queda `archivada`. La única excepción es la versión que sirve producción, que conserva `produccion` hasta que el CD despliegue otra. Para revertir, se aprueba de nuevo una versión anterior, y el alias vuelve a ella.
 
+Rechazar deja la etiqueta `estado` de la versión en `rechazada` y le quita el alias `candidata` si lo tiene, igual que un rechazo de G3 a G5, así que el CD de staging ya no la recibe. Un rechazo automático se reconsidera al evaluar de nuevo la versión, mientras que el de G6 es firme, porque `evaluar` no lo revierte y reconsiderarlo exige entrenar una versión nueva.
+
 ## Convenciones del equipo
 
 - Cada cambio llega a `develop` desde una rama `feature/*`, y cada integrante hace commits con su propia cuenta, porque la coevaluación se contrasta con el historial del repositorio.
@@ -166,9 +169,8 @@ Aprobar mueve el alias `preproduccion` a la versión elegida, cuya etiqueta `est
 
 ## Pendientes conocidos
 
-- En Render, el lote de deriva (`resultados/lote_servicio.csv`) queda en el disco de la instancia, que el plan gratuito borra al reiniciarla, así que la deriva del servicio desplegado todavía no se calcula. `src/deriva.py` funciona con la partición de prueba y con un lote local.
+- En Render, el lote de deriva (`resultados/lote_servicio.csv`) queda en el disco de la instancia, que el plan gratuito borra al reiniciarla, así que la deriva del servicio desplegado todavía no se calcula. `src/deriva.py` funciona con la partición de prueba, que el CT mide como control en cada ejecución, y con un lote local.
 - Los comentarios del código citan tablas y figuras del borrador previo del informe (Tabla 5, Tabla 9, Figura 7) que no coinciden con la numeración del informe de la Exposición 01. Se alinean cuando exista la numeración del informe final.
 - Las metas de G3 y G4 son las revisadas el 21-11-2026 (perfil equilibrado), porque las de la Exposición 01 (0,99 y 2 %) no se pueden cumplir a la vez con las 20 características léxicas. La tolerancia de G4 (30 %) es provisional y debe bajar con más datos o con características nuevas.
 - GitHub todavía no crea ninguna ejecución programada de **Monitoreo**, ni con el horario de las 09:00 de Lima ni con el de las 17:30. El 30-11-2026, el workflow se desactiva y se vuelve a activar para que GitHub registre de nuevo el horario, y mientras tanto corre a pedido.
 - Desde la reversión del 30-11-2026, producción sirve la versión 1 y el alias `preproduccion` sigue en la versión 2, así que un push a `main` despliega la versión 2. Para que el alias `preproduccion` vuelva a la versión 1, hace falta aprobarla de nuevo en G6 desde una cuenta distinta de `jeffangeloss`, que la entrena.
-- `docs/escenario_automatizado.md` todavía sale de los registros de GitHub Actions de `jeffangeloss/mlops-phishing`. Este repositorio ya tiene ejecuciones propias del CT, la aprobación G6, el CD y Monitoreo, pero el archivo aún no se regenera con `python src/metricas_pipeline.py`.

@@ -214,7 +214,7 @@ def documento(repo: str, por_wf: dict, desp: list[dict], versiones: list[dict], 
         ", con las probabilidades de prueba idénticas bit a bit | Etiqueta `huella_predicciones` |",
         f"| Versiones detenidas por las compuertas G3 a G5 | {lista(rechazadas) or 'ninguna'} | Etiqueta "
         "`compuertas_automaticas` |",
-        "| Decisiones de G6 | " + ("; ".join(f"ejecución {c['id']} ({c['inicio'][:10]}): {c['motivo'] or c['resultado']}"
+        "| Decisiones de G6 | " + ("; ".join(f"ejecución {c['id']} ({c['inicio'][:10]}): {(c['motivo'] or c['resultado']).rstrip('.')}"
                                             for c in por_wf["aprobacion.yml"]) or "ninguna")
         + " | Ejecuciones del workflow Aprobación G6 |", "",
         "## Ejecuciones de GitHub Actions", "",
