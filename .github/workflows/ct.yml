@@ -4,8 +4,12 @@
 # entrenamiento, y también a pedido desde la pestaña Actions (Run workflow).
 # En main no se reentrena: producción despliega la misma versión que ya pasó las
 # compuertas y la aprobación, sin volver a construirla.
-# No despliega nada: la versión queda con el alias "candidata" en el registro de modelos
-# de DagsHub y solo llega al servicio después de la aprobación humana (G6).
+# No despliega nada: si pasa G3 a G5, la versión queda con el alias "candidata" en el
+# registro de modelos de DagsHub (si no, lo pierde) y solo llega al servicio después de la
+# aprobación humana (G6).
+#
+# La deriva de control mide la partición de prueba contra entrenamiento (PSI esperado
+# cercano a 0); no mide el tráfico del servicio.
 #
 # Cada ejecución consume 1 de las 100 corridas del plan gratuito de DagsHub, por eso los
 # cambios de documentación, pruebas o workflows no la disparan.
@@ -76,6 +80,18 @@ jobs:
 
       - name: Resumen de la corrida
         run: python src/resumen_ci.py
+
+      - name: Deriva de control (partición de prueba)
+        run: |
+          set -o pipefail
+          python src/deriva.py --lote prueba 2>&1 | tee "$RUNNER_TEMP/deriva.txt" || estado=$?
+          {
+            echo "### Deriva de control (partición de prueba)"
+            echo '```'
+            cat "$RUNNER_TEMP/deriva.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "${estado:-0}"
 
       - name: Guardar resultados de la corrida
         if: always()

@@ -7,7 +7,10 @@ Qué hace
   3. En la versión 2 del dataset, verifica además el archivo de URL legítimas con ruta:
      que todas sean legítimas y únicas, que no repitan URL de PhiUSIIL y que no vengan
      de dominios de la partición de prueba ni de los sitios de G4 (sin fuga de datos).
-  4. Escribe data/huella.json con la huella del dataset y el resultado de cada verificación.
+  4. Comprueba que el md5 del CSV de PhiUSIIL y, en la versión 2, el del archivo de legítimas
+     coincida con el que registra su archivo .dvc (si alguien copia el CSV a mano y los bytes
+     cambian, la compuerta lo rechaza).
+  5. Escribe data/huella.json con la huella del dataset y el resultado de cada verificación.
 
 Si una regla falla, termina con código 1 y DVC detiene el pipeline: así no se
 entrena con datos que no cumplen el contrato.
@@ -15,12 +18,13 @@ entrena con datos que no cumplen el contrato.
 Uso:  python src/datos.py
 """
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pandas as pd
 import yaml
 
-from comun import (RAIZ, cargar_contrato, cargar_params, escribir_json, huella_datos, particionar,
-                   ruta_csv, ruta_legitimas, sha256_archivo)
+from comun import (RAIZ, cargar_contrato, cargar_params, escribir_json, huella_datos, md5_archivo,
+                   md5_registrado_dvc, particionar, ruta_csv, ruta_legitimas, sha256_archivo)
 from extractor import partes_url
 
 SALIDA = RAIZ / "data" / "huella.json"
@@ -29,6 +33,19 @@ FUENTES_OOD = RAIZ / "fuentes_ood.yaml"
 
 def _sin_www(host: str) -> str:
     return host[4:] if host.startswith("www.") else host
+
+
+def verificar_huella_dvc(ruta: Path, regla: str) -> dict:
+    """Regla {regla, ok, detalle}: el md5 del archivo es el que registra su .dvc."""
+    esperado = md5_registrado_dvc(ruta)
+    if esperado is None:
+        dvc = f"{ruta.name}.dvc"
+        detalle = f"{dvc} no trae md5" if ruta.with_name(dvc).exists() else f"no existe {dvc}"
+        return {"regla": regla, "ok": False, "detalle": detalle}
+    real = md5_archivo(ruta)
+    ok = real == esperado
+    return {"regla": regla, "ok": ok,
+            "detalle": f"md5 {real[:12]}" if ok else f"archivo {real[:12]}, DVC {esperado[:12]}"}
 
 
 def verificar_legitimas(extra: pd.DataFrame, urls_principal: set[str], hosts_prueba: set[str],
@@ -127,6 +144,8 @@ def main():
     cabecera = pd.read_csv(csv, nrows=0).columns
     df = pd.read_csv(csv, usecols=[c for c in cols if c in cabecera])
     verificaciones = verificar_contrato(df, contrato)
+    contrato_ok = all(v["ok"] for v in verificaciones)
+    verificaciones.append(verificar_huella_dvc(csv, "huella igual a la registrada en DVC"))
     archivos = {csv.name: sha256_archivo(csv)}
     filas_extra = 0
 
@@ -135,7 +154,7 @@ def main():
         if not extra_ruta.exists():
             verificaciones.append({"regla": "v2: archivo de URL legítimas con ruta", "ok": False,
                                    "detalle": f"no existe {extra_ruta.name}; ejecuten dvc pull"})
-        elif all(v["ok"] for v in verificaciones):
+        elif contrato_ok:
             col_url, col_y = contrato["entrada"]["url"], contrato["etiqueta"]["columna"]
             extra = pd.read_csv(extra_ruta)
             filas_extra = int(len(extra))
@@ -146,6 +165,7 @@ def main():
             urls_principal = set(df[col_url].astype(str).str.strip().str.lower())
             verificaciones += verificar_legitimas(extra, urls_principal, hosts_prueba, dominios_ood, contrato)
             archivos[extra_ruta.name] = sha256_archivo(extra_ruta)
+            verificaciones.append(verificar_huella_dvc(extra_ruta, "v2: huella igual a la registrada en DVC"))
     aprobado = all(v["ok"] for v in verificaciones)
     huella = huella_datos(params) if aprobado else archivos[csv.name]
 

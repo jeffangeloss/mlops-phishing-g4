@@ -78,6 +78,28 @@ def sha256_archivo(ruta: Path) -> str:
     return h.hexdigest()
 
 
+def md5_archivo(ruta: Path) -> str:
+    """md5 de los bytes del archivo, el mismo cálculo que hace DVC para registrarlo."""
+    h = hashlib.md5()
+    with open(ruta, "rb") as f:
+        for bloque in iter(lambda: f.read(1 << 20), b""):
+            h.update(bloque)
+    return h.hexdigest()
+
+
+def md5_registrado_dvc(ruta: Path) -> str | None:
+    """md5 que guarda el archivo .dvc junto a la ruta, o None si no hay .dvc, no se lee o no trae md5."""
+    dvc = ruta.with_name(ruta.name + ".dvc")
+    if not dvc.exists():
+        return None
+    try:
+        with open(dvc, encoding="utf-8") as f:
+            md5 = (yaml.safe_load(f) or {})["outs"][0]["md5"]
+    except (yaml.YAMLError, KeyError, IndexError, TypeError):
+        return None
+    return md5 if isinstance(md5, str) else None
+
+
 def leer_datos(params: dict) -> tuple[pd.DataFrame, pd.Series]:
     """Lee la URL, su TLD y la probabilidad del TLD, más la etiqueta.
 

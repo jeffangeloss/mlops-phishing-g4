@@ -14,6 +14,12 @@ Sigue la Figura 7 del informe:
 Cada decisión, de aprobación o de rechazo, queda como etiqueta de la versión en
 el registro de modelos, con su motivo.
 
+Una versión rechazada (G3 a G5 o G6) pierde el alias "candidata", para que el CD de staging
+no la despliegue sin aprobación. El rechazo automático (G3 a G5) se reconsidera al evaluar de
+nuevo: si pasa, vuelve a "candidata" sin alias. El rechazo de G6 es firme: evaluar actualiza
+las etiquetas de G3 a G5 y compuertas_automaticas, pero no toca estado ni motivo_rechazo, y hay
+que entrenar una versión nueva.
+
 Uso:
   python src/compuertas.py evaluar [--version N]        (G3, G4, G5; la usa DVC)
   python src/compuertas.py aprobar --version N --aprobador "Nombre Apellido"   (G6)
@@ -98,6 +104,43 @@ def compuerta_g5(cliente, nombre, mv, modelo, params) -> dict:
             "motivo": f"candidata v{mv.version} {r_cand:.4f} frente a vigente v{vigente.version} {r_vig:.4f}"}
 
 
+# ---------------------------------------------------------------- estado tras evaluar
+def cambios_tras_evaluar(rechazos: list[str], estado_actual: str | None, g6_decision: str | None) -> dict:
+    """Cambios en las etiquetas y el alias de una versión después de evaluar G3 a G5.
+
+    "estado": nuevo valor, o None si no se toca. "motivo_rechazo": texto nuevo, None si no se
+    toca o False si se borra. "quitar_candidata": si hay que quitarle el alias "candidata".
+    Un rechazo de G6 es firme y no se reconsidera; el automático sí.
+    """
+    if g6_decision == FALLA:
+        return {"estado": None, "motivo_rechazo": None, "quitar_candidata": True}
+    if rechazos:
+        return {"estado": FALLA, "motivo_rechazo": " | ".join(rechazos), "quitar_candidata": True}
+    if estado_actual == FALLA:
+        return {"estado": "candidata", "motivo_rechazo": False, "quitar_candidata": False}
+    return {"estado": None, "motivo_rechazo": None, "quitar_candidata": False}
+
+
+def quitar_alias_candidata(cliente, nombre, mv) -> bool:
+    """Quita el alias "candidata" solo si apunta a esta versión; dice si lo quitó."""
+    actual = version_con_alias(cliente, nombre, ALIAS_CANDIDATA)
+    if actual is None or str(actual.version) != str(mv.version):
+        return False
+    cliente.delete_registered_model_alias(nombre, ALIAS_CANDIDATA)
+    return True
+
+
+def aplicar_cambios_tras_evaluar(cliente, nombre, mv, cambios) -> bool:
+    """Aplica en el registro lo que decidió cambios_tras_evaluar; dice si quitó el alias."""
+    if cambios["estado"] is not None:
+        cliente.set_model_version_tag(nombre, mv.version, "estado", cambios["estado"])
+    if cambios["motivo_rechazo"] is False:
+        cliente.delete_model_version_tag(nombre, mv.version, "motivo_rechazo")
+    elif cambios["motivo_rechazo"] is not None:
+        cliente.set_model_version_tag(nombre, mv.version, "motivo_rechazo", cambios["motivo_rechazo"])
+    return cambios["quitar_candidata"] and quitar_alias_candidata(cliente, nombre, mv)
+
+
 # ---------------------------------------------------------------- comandos
 def obtener_version(cliente, nombre, version):
     """Versión del registro, o un error legible si ese número no existe."""
@@ -137,13 +180,8 @@ def evaluar(args, params, cliente, nombre):
         cliente.set_model_version_tag(nombre, mv.version, f"{g}_motivo", r["motivo"])
     cliente.set_model_version_tag(nombre, mv.version, "compuertas_automaticas", decision)
     cliente.set_model_version_tag(nombre, mv.version, "compuertas_fecha_utc", ahora())
-    if rechazos:
-        cliente.set_model_version_tag(nombre, mv.version, "estado", "rechazada")
-        cliente.set_model_version_tag(nombre, mv.version, "motivo_rechazo", " | ".join(rechazos))
-    elif mv.tags.get("estado") == "rechazada":
-        # Una versión rechazada que se vuelve a evaluar y pasa regresa a candidata.
-        cliente.set_model_version_tag(nombre, mv.version, "estado", "candidata")
-        cliente.delete_model_version_tag(nombre, mv.version, "motivo_rechazo")
+    cambios = cambios_tras_evaluar(rechazos, mv.tags.get("estado"), mv.tags.get("g6_decision"))
+    alias_quitado = aplicar_cambios_tras_evaluar(cliente, nombre, mv, cambios)
     completo, faltan = linaje_completo(cliente, nombre, mv.version)
     cliente.set_model_version_tag(nombre, mv.version, "linaje_completo", str(completo).lower())
 
@@ -154,7 +192,12 @@ def evaluar(args, params, cliente, nombre):
         print(f"  [{resultado[g]['decision']:>11}] {g}: {resultado[g]['motivo']}")
     print(f"[compuertas] Versión {mv.version}: {decision}. Linaje completo: {completo}"
           + (f" (falta: {', '.join(faltan)})" if faltan else ""))
-    if decision == "pendiente_G6":
+    if mv.tags.get("g6_decision") == FALLA:
+        print(f"  El rechazo de G6 se mantiene: evaluar no lo revierte (motivo: "
+              f"{mv.tags.get('motivo_rechazo', 'sin motivo')}). Hay que entrenar una versión nueva.")
+    if alias_quitado:
+        print(f"  Se quitó el alias '{ALIAS_CANDIDATA}' de la versión {mv.version}: no se despliega en staging.")
+    if decision == "pendiente_G6" and mv.tags.get("g6_decision") != FALLA:
         print(f"  Siguiente paso (G6, otra persona): python src/compuertas.py aprobar "
               f"--version {mv.version} --aprobador \"Nombre Apellido\"")
 
@@ -181,6 +224,9 @@ def aprobar(args, params, cliente, nombre):
     if mv.tags.get("compuertas_automaticas") != "pendiente_G6":
         salir_con_error(f"La versión {mv.version} no pasó G3 a G5 "
                         f"(estado: {mv.tags.get('compuertas_automaticas', 'sin evaluar')}).")
+    if mv.tags.get("estado") == "rechazada" and mv.tags.get("g6_decision") == FALLA:
+        salir_con_error(f"La versión {mv.version} fue rechazada en G6 ({mv.tags.get('motivo_rechazo', 'sin motivo')}). "
+                        "Ese rechazo no se revierte: hay que entrenar una versión nueva.")
     if mv.tags.get("estado") == "rechazada":
         # Un rechazo registrado no se borra con una aprobación: primero se vuelve a evaluar.
         salir_con_error(f"La versión {mv.version} está rechazada ({mv.tags.get('motivo_rechazo', 'sin motivo')}). "
@@ -220,6 +266,8 @@ def rechazar(args, params, cliente, nombre):
     if args.evidencia:
         cliente.set_model_version_tag(nombre, mv.version, "g6_evidencia", args.evidencia)
     print(f"[G6] Versión {mv.version} rechazada por {args.aprobador}: {args.motivo}")
+    if quitar_alias_candidata(cliente, nombre, mv):
+        print(f"  Se quitó el alias '{ALIAS_CANDIDATA}' de la versión {mv.version}: no se despliega en staging.")
 
 
 def estado(args, params, cliente, nombre):
