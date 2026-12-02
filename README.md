@@ -12,16 +12,17 @@ La tabla describe lo que hace el código. En este repositorio, GitHub Actions ya
 |---|---|---|
 | Versionado de datos | DVC con remoto en DagsHub | Dataset versión 3, con PhiUSIIL más 24 565 URL legítimas con ruta de 1712 sitios, solo en entrenamiento. Git guarda solo sus referencias `.dvc`, y quien tiene acceso al remoto lo descarga con `dvc pull` |
 | Contrato de datos (compuerta G1) | `src/datos.py` y `contrato_datos.yaml` | Funciona, con pruebas en `tests/`. Además del contrato, comprueba que el md5 del CSV y el de las URL legítimas con ruta coincidan con los que registran sus archivos `.dvc` |
-| Entrenamiento y seguimiento de experimentos | CatBoost y MLflow | Registra cada corrida en el servidor compartido de DagsHub cuando existe `MLFLOW_TRACKING_URI`, y sin ella en la base local `mlflow.db` |
-| Registro de modelos y compuertas G3 a G5 | MLflow Model Registry y `src/compuertas.py` | Corren dentro del CT, con las metas revisadas del perfil equilibrado (G3 ≥ 0,98 y G4 ≤ 30 %), y dejan cada decisión como etiqueta de la versión en el registro |
-| Aprobación humana (G6) | GitHub Actions (`aprobacion.yml`) y `src/compuertas.py` | Aprueba desde Actions una persona distinta de quien entrena, y solo versiones entrenadas en el CI |
+| Entrenamiento y seguimiento de experimentos | CatBoost y MLflow | Registra cada corrida en el servidor compartido de DagsHub cuando existe `MLFLOW_TRACKING_URI`, y sin ella en la base local `mlflow.db`. Antes de entrenar quita las filas cuya URL está en la prueba y deja una sola copia de cada URL repetida, sin cambiar la prueba |
+| Registro de modelos y compuertas G3 a G5 | MLflow Model Registry, `src/compuertas.py` y `src/criterios.py` | Corren dentro del CT y dejan cada decisión como etiqueta de la versión en el registro. G3 exige en la prueba un recall de phishing de 0,98 o más, una precisión de 0,995 o más, un F1 de 0,987 o más y una tasa de falsos positivos de 0,004 o menos. G4 tolera hasta 30 % de URL legítimas bloqueadas fuera de distribución, y G5 compara el recall con la versión vigente |
+| Aprobación humana (G6) | GitHub Actions (`aprobacion.yml`) y `src/compuertas.py` | Aprueba desde Actions una persona distinta de quien entrena, y solo versiones entrenadas en el CI que cumplen los criterios de G3 |
 | Extractor de características desde la URL | `src/extractor.py` | Funciona. Es el primer paso del Pipeline, así que el entrenamiento y el servicio calculan las 20 características con el mismo código. Su concordancia con el CSV está en `docs/concordancia_extractor.md` |
-| Servicio de inferencia | FastAPI (`src/servicio.py`) | Funciona en local y desplegado en Render, en staging y en producción, con pruebas en `tests/test_servicio.py`. Recibe la URL, no la visita y no la guarda, y `/salud` declara la versión del modelo y su linaje |
+| Servicio de inferencia | FastAPI (`src/servicio.py`) | Funciona en local y desplegado en Render, en staging y en producción, con pruebas en `tests/test_servicio.py`. Recibe la URL, no la visita y no la guarda, y `/salud` declara la versión del modelo y su linaje. Valida el formato de la URL, limita cada cliente a 120 solicitudes por minuto en `/predecir`, responde 500 con un mensaje fijo si la inferencia falla y avisa en cada clasificación que es una evaluación automatizada |
 | Empaquetado | Docker (`docker/Dockerfile`, workflow `docker.yml`) | La imagen lleva una versión exportada del registro, y el workflow la construye y la prueba con URL reales |
 | Integración continua (CI) | GitHub Actions (`ci.yml`) | Corre las pruebas en cada push y en cada pull request |
 | Entrenamiento continuo (CT) | GitHub Actions (`ct.yml`) | Corre en `develop` al cambiar datos o código de entrenamiento, y a pedido |
 | Despliegue (CD) y reversión | GitHub Actions (`cd.yml`), GitHub Container Registry y Render | Publica la imagen probada, la despliega en Render y espera a que el servicio sirva la misma imagen. Producción recibe solo una versión aprobada en G6, y revertir es desplegar una versión anterior aprobada |
-| Monitoreo | `src/metricas_servicio.py`, `src/monitorear.py`, GitHub Actions (`monitoreo.yml`) y `src/deriva.py` | El servicio mide el volumen, los errores y la latencia de cada ruta y los expone en `/metricas`, y el workflow, programado a diario y lanzado también a pedido, los compara con los umbrales de `monitoreo.yaml`. `src/deriva.py` calcula el PSI (population stability index) con las características del extractor |
+| Monitoreo | `src/metricas_servicio.py`, `src/monitorear.py`, GitHub Actions (`monitoreo.yml`) y `src/deriva.py` | El servicio mide el volumen, los errores y la latencia de cada ruta y los expone en `/metricas`, y el workflow, que corre a pedido porque GitHub no crea sus ejecuciones programadas, los compara con los umbrales de `monitoreo.yaml`. `src/deriva.py` calcula el PSI (population stability index) con las características del extractor |
+| Estabilidad del modelo | GitHub Actions (`estabilidad.yml`) y `src/estabilidad.py` | Entrena nueve veces sin MLflow, una con las semillas de `params.yaml` y ocho con otra semilla de CatBoost o de la partición de validación, y deja la variación de las métricas en el resumen de la ejecución, que resume `docs/estabilidad.md` |
 
 ## Estructura
 
@@ -75,6 +76,8 @@ uvicorn servicio:app --app-dir src --port 8000
 curl -X POST http://127.0.0.1:8000/predecir -H 'Content-Type: application/json' -d '{"url": "https://www.handisport.org"}'
 ```
 
+La respuesta trae la clase, la probabilidad de phishing, la versión del modelo, las 20 características y un aviso de que la clasificación es automatizada. Una URL que no empieza con http o https, cuyo host no es una IPv4 ni un nombre con punto o que lleva caracteres de control recibe un 422. Un cliente que pasa de 120 solicitudes en 60 segundos recibe un 429 con `Retry-After`, y el tope se cambia con la variable de entorno `LIMITE_SOLICITUDES_POR_MINUTO`. El servicio identifica al cliente por la cabecera `CF-Connecting-IP`, que Cloudflare agrega al tráfico de Render, o por la dirección de la conexión.
+
 ## Flujo de ramas (GitFlow)
 
 El repositorio sigue GitFlow. El código avanza por ramas y el modelo avanza por los alias del registro de modelos, y los dos caminos se unen por el commit que cada versión del modelo guarda en MLflow.
@@ -120,18 +123,30 @@ El workflow **CD** construye la imagen con el modelo exportado, la prueba, la pu
 | Entorno | Modelo que recibe | Cuándo corre |
 |---|---|---|
 | staging | la versión `candidata` (o la que se indique) | a pedido, para probar el modelo antes de aprobarlo en G6 |
-| produccion | solo una versión aprobada en G6 | al fusionar una release en `main` y a pedido |
+| produccion | solo una versión aprobada en G6 que cumple los criterios de G3 | al fusionar una release en `main` y a pedido |
 
 La URL de cada servicio va en la variable `RENDER_URL_<ENTORNO>`. Es pública, así que cualquiera que la tenga puede consultar la API. El código de este repositorio también es público, pero la imagen y el modelo siguen privados, porque GitHub Container Registry y DagsHub no los entregan sin credenciales.
 
 El despliegue usa el deploy hook del servicio con la etiqueta exacta de la imagen y espera a que `/salud` sirva esa misma imagen, reconocible por la versión del modelo y por su marca `exportado_utc`, que cambia en cada construcción. La versión sola no basta, porque mientras arranca la imagen nueva Render sigue sirviendo la anterior. En producción mueve además el alias `produccion` del registro a esa versión y pone su etiqueta `estado` en `produccion`. La versión que sale de producción vuelve a `preproduccion` si todavía lleva ese alias, como en una reversión, y si no queda `archivada`. Para revertir, se lanza el workflow con el número de una versión anterior aprobada. Necesita, por entorno, el secreto `RENDER_HOOK_<ENTORNO>` y la variable `RENDER_URL_<ENTORNO>`. El plan gratuito se duerme tras 15 minutos sin tráfico y tarda cerca de un minuto en despertar, así que conviene abrir `/salud` antes de una demostración.
+
+## Preparar un entorno
+
+Los pasos 1 a 3 y 7 se hacen una sola vez por repositorio, y los pasos 4 a 6, una vez por entorno. Todos quedan fuera de los workflows, porque piden cuentas y credenciales.
+
+1. En DagsHub se crea un repositorio para el proyecto, se apuntan `.dvc/config` y `.env.example` a él y se suben los tres conjuntos de datos con `dvc push`.
+2. En GitHub, en *Settings → Secrets and variables → Actions*, se guardan el secreto `DAGSHUB_TOKEN` y las variables `DAGSHUB_USER` y `MLFLOW_TRACKING_URI`.
+3. En el paquete `mlops-phishing-api` de GitHub Container Registry, este repositorio recibe el rol Write en el acceso de Actions.
+4. El CT se lanza a pedido en `develop` y registra una versión con el alias `candidata`, y para producción esa versión se aprueba en G6 desde una cuenta distinta de quien la entrena. Después se lanza el CD a pedido para el entorno, que, sin servicio de Render configurado, publica la imagen con la etiqueta del entorno y termina con un aviso.
+5. En Render se crea un servicio web desde esa imagen (`ghcr.io/<usuario>/mlops-phishing-api:<entorno>`), con una credencial de GitHub Container Registry que pueda leer paquetes, *Health Check Path* en `/salud` y el plan gratuito, que se elige a mano porque Render marca por defecto uno de pago. Los dos servicios del 30-11-2026 están en la región de Virginia. La variable de entorno `LIMITE_SOLICITUDES_POR_MINUTO` es opcional.
+6. El *Deploy Hook* del servicio va al secreto `RENDER_HOOK_<ENTORNO>` y su URL a la variable `RENDER_URL_<ENTORNO>`. Al lanzar otra vez el CD, este ya despliega en Render.
+7. En *Settings → Branches*, `develop` exige el job `pruebas` del CI y `main` exige, además, un pull request con una aprobación.
 
 ## Monitoreo
 
 El informe pide registrar la latencia, la tasa de errores, el volumen de solicitudes y los cambios en las URL recibidas. Las tres primeras cifras las mide el propio servicio, y la deriva la calcula `src/deriva.py`.
 
 - **En el servicio.** Un middleware mide cada solicitud, y `/metricas` expone el volumen por ruta, los errores del servidor (5xx) separados de los del cliente (4xx) y la latencia p50, p95 y p99 de las últimas 1000 respuestas exitosas de cada ruta. Las cifras cuentan desde el último arranque, así que en el plan gratuito de Render se reinician cada vez que el servicio despierta. Cada solicitud queda además en el registro del servicio con su ruta, su código y su duración, sin la URL.
-- **En GitHub Actions.** El workflow **Monitoreo** está programado todos los días a las 17:30 de Lima y corre también a pedido. Despierta el servicio, le envía una sonda de 30 solicitudes a `/predecir`, lee `/metricas` y compara las cifras con `monitoreo.yaml`. Si el servicio no despierta a tiempo o si la latencia o la tasa de errores superan su umbral, el workflow queda en rojo y GitHub avisa por correo. La sonda marca sus solicitudes con la cabecera `X-Sonda`, y el servicio no las suma al lote de deriva.
+- **En GitHub Actions.** El workflow **Monitoreo** tiene un horario diario a las 17:30 de Lima, que GitHub no ejecuta en este repositorio (ver «Pendientes conocidos»), y corre a pedido. Despierta el servicio, le envía una sonda de 30 solicitudes a `/predecir`, lee `/metricas` y compara las cifras con `monitoreo.yaml`. Si el servicio no despierta a tiempo o si la latencia o la tasa de errores superan su umbral, el workflow queda en rojo y GitHub avisa por correo. La sonda marca sus solicitudes con la cabecera `X-Sonda`, y el servicio no las suma al lote de deriva, aunque sí las cuenta en el límite de solicitudes. Si recibe un 429, la sonda espera lo que indica `Retry-After` y reintenta una vez, y los 429 que se repiten cuentan aparte, como un problema de configuración.
 - **En el CT.** Cada ejecución del CT corre `python src/deriva.py --lote prueba` como control y deja el PSI de URLLength y NoOfSubDomain en el resumen de la ejecución. Esa deriva compara la partición de prueba con la de entrenamiento, así que confirma que el cálculo funciona, pero no mide el tráfico del servicio.
 
 | Indicador | Umbral | Fuente |
@@ -154,7 +169,7 @@ Una versión candidata llega a producción solo con la aprobación explícita de
 
 1. Quien revisa abre la versión candidata en el MLflow de DagsHub, o el resumen de la ejecución del CT que la produjo, y comprueba sus métricas, sus compuertas y su linaje.
 2. En GitHub, entra a **Actions → Aprobación G6 → Run workflow**, escribe el número de versión y elige aprobar o rechazar. Para rechazar, escribe el motivo.
-3. El workflow se niega si quien aprueba es quien entrenó, si la versión no se entrenó en el CI o si no pasó las compuertas G3 a G5.
+3. El workflow se niega si quien aprueba es quien entrena la versión, si la versión no viene del CI, si no pasa las compuertas G3 a G5 o si no cumple los criterios actuales de G3.
 
 Aprobar mueve el alias `preproduccion` a la versión elegida, cuya etiqueta `estado` pasa a `preproduccion`, mientras la versión que deja el alias queda `archivada`. La única excepción es la versión que sirve producción, que conserva `produccion` hasta que el CD despliegue otra. Para revertir, se aprueba de nuevo una versión anterior, y el alias vuelve a ella.
 
@@ -173,4 +188,6 @@ Rechazar deja la etiqueta `estado` de la versión en `rechazada` y le quita el a
 - Los comentarios del código citan tablas y figuras del borrador previo del informe (Tabla 5, Tabla 9, Figura 7) que no coinciden con la numeración del informe de la Exposición 01. Se alinean cuando exista la numeración del informe final.
 - Las metas de G3 y G4 son las revisadas el 21-11-2026 (perfil equilibrado), porque las del borrador del informe del 10-10-2026 y de la prueba de concepto (0,99 y 2 %) no se pueden cumplir a la vez con las 20 características léxicas. La Exposición 01 entregada no fija ninguna de las dos y toma el recall de 0,9940 solo como referencia por verificar. La tolerancia de G4 (30 %) es provisional y debe bajar con más datos o con características nuevas.
 - GitHub no crea ninguna ejecución programada en este repositorio. **Monitoreo** no la recibe ni con el horario de las 09:00 de Lima ni con el de las 17:30, ni después de desactivarlo y volver a activarlo el 30-11-2026. El 02-12-2026, un workflow de prueba programado cada 15 minutos, que no despierta ningún servicio, tampoco la recibe en 80 minutos, así que la falla no está en `monitoreo.yml`. Mientras el horario no funcione, el monitoreo corre a pedido.
+- La versión 5 es la primera entrenada con la quita de URL repetidas y evaluada con los criterios nuevos de G3. Pasa G3 y G4, pero queda rechazada en G5, porque detecta 2 URL de phishing menos que la versión 2 (396 frente a 394 FN) y la tolerancia frente a la versión vigente es cero. `docs/estabilidad.md` muestra que la semilla mueve el recall entre 0,9781 y 0,9813, así que el piso de G3 y la tolerancia de G5 quedan dentro de esa variación.
+- La quita de URL repetidas no cambia la prueba. Según un recuento del 02-12-2026 con `datos_entrenamiento` y el extractor del modelo, que todavía no queda en un script del repositorio, la prueba conserva 16 pares de URL repetidas y 806 filas con las mismas 20 características que alguna fila de entrenamiento.
 - Desde la reversión del 30-11-2026, producción sirve la versión 1 y el alias `preproduccion` sigue en la versión 2, así que un push a `main` despliega la versión 2. Para que el alias `preproduccion` vuelva a la versión 1, hace falta aprobarla de nuevo en G6 desde una cuenta distinta de `jeffangeloss`, que la entrena.
