@@ -31,6 +31,7 @@ on:
       - src/extractor.py
       - src/modelo.py
       - src/compuertas.py
+      - src/criterios.py
   workflow_dispatch:
 
 # Comparte el grupo con la aprobación G6: el registro de modelos no recibe dos cambios a la vez.

@@ -47,3 +47,7 @@ def test_metas_de_g3_g4_y_g5_definidas_antes_de_entrenar():
     assert 0 < compuertas["recall_phishing_min"] <= 1
     assert 0 <= compuertas["legitimas_bloqueadas_max"] <= 1
     assert 0 <= compuertas["tolerancia_vs_vigente"] <= 1
+    # Metas de recall, precisión, F1 y tasa de falsos positivos (src/criterios.py).
+    assert 0 < compuertas["precision_phishing_min"] <= 1
+    assert 0 < compuertas["f1_phishing_min"] <= 1
+    assert 0 <= compuertas["tasa_fp_prueba_max"] <= 1

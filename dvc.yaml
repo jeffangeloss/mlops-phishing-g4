@@ -46,6 +46,7 @@ stages:
     cmd: python src/compuertas.py evaluar
     deps:
       - src/compuertas.py
+      - src/criterios.py
       - resultados/entrenamiento.json
       - ${datos.fuera_distribucion}   # conjunto de G4, versionado con DVC
     params:

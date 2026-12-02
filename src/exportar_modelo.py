@@ -5,7 +5,9 @@ junto al modelo, el archivo version.json con su linaje: versión, huella de dato
 umbral de decisión y decisiones de las compuertas. El servicio lee ese archivo y lo muestra
 en /salud, de modo que la imagen siempre declara qué modelo lleva.
 
-Con --exigir-aprobacion (lo usa el despliegue), solo exporta versiones aprobadas en G6.
+Con --exigir-aprobacion (lo usa el despliegue), solo exporta versiones aprobadas en G6 que
+además cumplen hoy los criterios de recall, precisión, F1 y tasa de falsos positivos (criterios.py),
+medidos con las métricas de su run.
 
 Uso:
   python src/exportar_modelo.py --alias candidata --destino modelo
@@ -18,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from comun import RAIZ, cargar_params, configurar_mlflow, escribir_json, salir_con_error, version_con_alias
+from criterios import APROBADA, evaluar_criterios
 
 import mlflow  # después de comun, que configura variables de entorno de MLflow
 
@@ -42,6 +45,18 @@ def metadatos_de_version(mv, run, alias: str | None) -> dict:
     }
 
 
+def motivo_no_exportable(mv, run, cfg: dict) -> str | None:
+    """Motivo por el que una versión no se exporta con --exigir-aprobacion, o None si se exporta."""
+    if mv.tags.get("g6_decision") != APROBADA:
+        return (f"La versión {mv.version} no está aprobada en G6 "
+                f"(g6_decision: {mv.tags.get('g6_decision', 'sin decisión')}); no se despliega.")
+    criterios = evaluar_criterios(run.data.metrics, cfg)
+    if criterios["decision"] != APROBADA:
+        return (f"La versión {mv.version} no cumple los criterios vigentes de aceptación: "
+                f"{criterios['motivo']}; no se despliega.")
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     grupo = ap.add_mutually_exclusive_group(required=True)
@@ -49,7 +64,7 @@ def main():
     grupo.add_argument("--version", help="número de versión del registro")
     ap.add_argument("--destino", default="modelo", help="carpeta de salida (se reemplaza)")
     ap.add_argument("--exigir-aprobacion", action="store_true",
-                    help="falla si la versión no está aprobada en G6 (despliegue)")
+                    help="falla si la versión no está aprobada en G6 o no cumple hoy los criterios (despliegue)")
     args = ap.parse_args()
 
     params = cargar_params()
@@ -64,9 +79,10 @@ def main():
             mv = cliente.get_model_version(nombre, str(args.version))
         except Exception:
             salir_con_error(f"No existe la versión {args.version} de '{nombre}'.")
-    if args.exigir_aprobacion and mv.tags.get("g6_decision") != "aprobada":
-        salir_con_error(f"La versión {mv.version} no está aprobada en G6 "
-                        f"(g6_decision: {mv.tags.get('g6_decision', 'sin decisión')}); no se despliega.")
+    if args.exigir_aprobacion:
+        motivo = motivo_no_exportable(mv, cliente.get_run(mv.run_id), params["compuertas"])
+        if motivo:
+            salir_con_error(motivo)
 
     destino = Path(args.destino)
     destino = destino if destino.is_absolute() else RAIZ / destino

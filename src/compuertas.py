@@ -1,7 +1,9 @@
 """Etapa 3 del pipeline: compuertas de calidad G3, G4 y G5 y aprobación humana G6.
 
 Sigue la Figura 7 del informe:
-  G3  recall de phishing en la prueba original >= compuertas.recall_phishing_min (params.yaml).
+  G3  en la prueba original, recall, precisión y F1 de phishing y tasa de falsos positivos de la
+      matriz de confusión cumplen sus metas de compuertas (recall_phishing_min,
+      precision_phishing_min, f1_phishing_min, tasa_fp_prueba_max en params.yaml; ver criterios.py).
   G4  tasa de URL legítimas bloqueadas en el conjunto fuera de distribución
       <= compuertas.legitimas_bloqueadas_max (params.yaml).
       Solo si existe data/fuera_distribucion.csv (columnas URL y label); si no existe se marca
@@ -9,7 +11,9 @@ Sigue la Figura 7 del informe:
   G5  la candidata no tiene menos recall de phishing que la versión vigente
       (la que lleva el alias "preproduccion"), medidas ambas en la misma prueba.
   G6  aprobación explícita de una persona distinta de quien entrenó. Solo después
-      de G6 la versión pasa a "preproduccion", que es la que carga el servicio.
+      de G6 la versión pasa a "preproduccion", que es la que carga el servicio. Antes de mover
+      el alias, G6 vuelve a evaluar los criterios de G3 con las métricas del run: una versión
+      aprobada con reglas viejas no se promueve sin cumplir las nuevas.
 
 Cada decisión, de aprobación o de rechazo, queda como etiqueta de la versión en
 el registro de modelos, con su motivo.
@@ -34,11 +38,12 @@ import pandas as pd
 from comun import (ALIAS_CANDIDATA, ALIAS_PREPRODUCCION, ALIAS_PRODUCCION, RAIZ, cargar_contrato,
                    cargar_params, configurar_mlflow, escribir_json, estados_al_aprobar, leer_datos,
                    linaje_completo, metricas_phishing, particionar, salir_con_error, version_con_alias)
+from criterios import APROBADA, FALLA, evaluar_criterios
 
 import mlflow.sklearn  # después de comun, que configura variables de entorno de MLflow
 
 SALIDA = RAIZ / "resultados" / "compuertas.json"
-APROBADA, FALLA, NO_EVALUADA, NO_APLICA = "aprobada", "rechazada", "no_evaluada", "no_aplica"
+NO_EVALUADA, NO_APLICA = "no_evaluada", "no_aplica"   # APROBADA y FALLA vienen de criterios.py
 
 
 def ahora() -> str:
@@ -47,12 +52,10 @@ def ahora() -> str:
 
 # ---------------------------------------------------------------- G3
 def compuerta_g3(cliente, mv, params) -> dict:
-    run = cliente.get_run(mv.run_id)
-    recall = run.data.metrics["recall_phishing"]
-    piso = params["compuertas"]["recall_phishing_min"]
-    return {"decision": APROBADA if recall >= piso else FALLA,
-            "valor": round(recall, 6), "umbral": piso,
-            "motivo": f"recall de phishing {recall:.4f} {'>=' if recall >= piso else '<'} {piso}"}
+    cfg = params["compuertas"]
+    r = evaluar_criterios(cliente.get_run(mv.run_id).data.metrics, cfg)
+    return {"decision": r["decision"], "valor": r["criterios"][0]["valor"],   # el recall
+            "umbral": cfg["recall_phishing_min"], "motivo": r["motivo"], "criterios": r["criterios"]}
 
 
 # ---------------------------------------------------------------- G4
@@ -232,11 +235,17 @@ def aprobar(args, params, cliente, nombre):
         salir_con_error(f"La versión {mv.version} está rechazada ({mv.tags.get('motivo_rechazo', 'sin motivo')}). "
                         f"Para reconsiderarla, evalúenla de nuevo con: "
                         f"python src/compuertas.py evaluar --version {mv.version}")
-    tags_run = cliente.get_run(mv.run_id).data.tags
+    run = cliente.get_run(mv.run_id)
+    tags_run = run.data.tags
     motivo = motivo_no_aprobable(tags_run.get("entrenado_por", ""), tags_run.get("origen", ""),
                                  args.aprobador, args.exigir_ci)
     if motivo:
         salir_con_error(motivo)
+    # Una versión evaluada con reglas viejas no se promueve sin cumplir las vigentes.
+    criterios = evaluar_criterios(run.data.metrics, params["compuertas"])
+    if criterios["decision"] != APROBADA:
+        salir_con_error(f"La versión {mv.version} no cumple los criterios vigentes de G3: {criterios['motivo']}. "
+                        "No se promueve; hay que entrenar una versión nueva.")
     anterior = version_con_alias(cliente, nombre, ALIAS_PREPRODUCCION)
     cliente.set_model_version_tag(nombre, mv.version, "g6_decision", APROBADA)
     cliente.set_model_version_tag(nombre, mv.version, "g6_aprobado_por", args.aprobador)
