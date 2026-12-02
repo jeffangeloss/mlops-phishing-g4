@@ -130,7 +130,7 @@ def main():
         salir_con_error("Los datos cambiaron desde que G1 los aprobó. Vuelve a ejecutar src/datos.py.")
 
     # 2. Datos y partición. En la versión 2, las URL legítimas con ruta van solo al entrenamiento.
-    X_ent, X_prueba, y_ent, y_prueba = datos_entrenamiento(params)
+    X_ent, X_prueba, y_ent, y_prueba, repetidas = datos_entrenamiento(params, con_info=True)
     filas_extra = int(g1.get("filas_legitimas_con_ruta", 0))
 
     commit, cambios = commit_git()
@@ -179,6 +179,8 @@ def main():
             "estratificada": params["particion"]["estratificada"],
             "version_dataset": params["datos"].get("version", 1),
             "filas_legitimas_con_ruta": filas_extra,
+            "filas_quitadas_por_prueba": repetidas["filas_quitadas_por_prueba"],
+            "filas_repetidas_en_entrenamiento": repetidas["filas_repetidas_en_entrenamiento"],
             "filas_entrenamiento": len(X_fit),
             "filas_validacion": len(X_val),
             "umbral_decision": eleccion["umbral"],
@@ -249,6 +251,8 @@ def main():
     escribir_json(SALIDA, resumen)
     print(f"[entrenar] Versión {version} registrada como '{ALIAS_CANDIDATA}'. "
           f"Recall de phishing {metricas['recall_phishing']:.4f}. Duración {duracion:.1f} s.")
+    print(f"[entrenar] URL repetidas: {repetidas['filas_quitadas_por_prueba']} filas de entrenamiento quitadas "
+          f"por estar en la prueba y {repetidas['filas_repetidas_en_entrenamiento']} copias repetidas.")
     if commit is None:
         print("[entrenar] Aviso: la carpeta no es un repositorio Git; el linaje queda sin commit.")
     elif cambios:

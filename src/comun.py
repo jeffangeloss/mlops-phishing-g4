@@ -147,19 +147,44 @@ def leer_legitimas(params: dict) -> tuple[pd.DataFrame, pd.Series] | None:
     return df[columnas_entrada()], df[col_y]
 
 
-def datos_entrenamiento(params: dict):
+def _url_normalizada(urls: pd.Series) -> pd.Series:
+    """URL normalizada igual que en G1: texto, sin espacios en los bordes y en minúsculas."""
+    return urls.astype(str).str.strip().str.lower()
+
+
+def quitar_repetidas(X_ent: pd.DataFrame, y_ent: pd.Series, X_prueba: pd.DataFrame, col_url: str):
+    """Quita del entrenamiento las URL de la prueba y deja una sola copia de cada repetida.
+
+    Devuelve (X_ent, y_ent, info). La prueba no se toca. info cuenta las filas quitadas por estar
+    en la prueba y, entre las que quedan, las copias repetidas dentro del entrenamiento.
+    """
+    urls = _url_normalizada(X_ent[col_url])
+    en_prueba = urls.isin(set(_url_normalizada(X_prueba[col_url]))).to_numpy()
+    repetida = (urls[~en_prueba].duplicated(keep="first")).to_numpy()
+    conservar = ~en_prueba
+    conservar[conservar] = ~repetida
+    info = {"filas_quitadas_por_prueba": int(en_prueba.sum()),
+            "filas_repetidas_en_entrenamiento": int(repetida.sum())}
+    return X_ent[conservar], y_ent[conservar], info
+
+
+def datos_entrenamiento(params: dict, con_info: bool = False):
     """Particiones de PhiUSIIL con las URL legítimas con ruta agregadas solo al entrenamiento.
 
     La partición de prueba es exactamente la de PhiUSIIL, así que las métricas de la versión 2
-    se comparan con las de la versión 1 sobre las mismas filas.
+    se comparan con las de la versión 1 sobre las mismas filas. Al entrenamiento se le quitan las
+    URL repetidas (ver quitar_repetidas) antes de agregar las legítimas con ruta. Con
+    con_info=True devuelve además el diccionario de conteos de quitar_repetidas.
     """
     X, y = leer_datos(params)
     X_ent, X_prueba, y_ent, y_prueba = particionar(X, y, params)
+    X_ent, y_ent, info = quitar_repetidas(X_ent, y_ent, X_prueba, cargar_contrato()["entrada"]["url"])
     extra = leer_legitimas(params)
     if extra is not None:
         X_ent = pd.concat([X_ent, extra[0]], ignore_index=True)
         y_ent = pd.concat([y_ent, extra[1]], ignore_index=True)
-    return X_ent, X_prueba, y_ent, y_prueba
+    datos = (X_ent, X_prueba, y_ent, y_prueba)
+    return (*datos, info) if con_info else datos
 
 
 def particionar(X: pd.DataFrame, y: pd.Series, params: dict):

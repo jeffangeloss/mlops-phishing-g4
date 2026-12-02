@@ -75,6 +75,15 @@ def verificar_legitimas(extra: pd.DataFrame, urls_principal: set[str], hosts_pru
     return res
 
 
+def regla_url_repetidas(df: pd.DataFrame, col_url: str) -> dict:
+    """Regla informativa (ok siempre): cuántas URL de PhiUSIIL se repiten. No puede rechazar."""
+    cuentas = df[col_url].astype(str).str.strip().str.lower().value_counts()
+    cuentas = cuentas[cuentas > 1]
+    return {"regla": "URL repetidas en PhiUSIIL", "ok": True,
+            "detalle": f"{len(cuentas)} URL repetidas en {int(cuentas.sum())} filas; "
+                       "el entrenamiento quita las que están en la prueba y deja una copia de las demás"}
+
+
 def verificar_contrato(df: pd.DataFrame, contrato: dict) -> list[dict]:
     """Devuelve una lista de verificaciones {regla, ok, detalle}."""
     res = []
@@ -145,6 +154,8 @@ def main():
     df = pd.read_csv(csv, usecols=[c for c in cols if c in cabecera])
     verificaciones = verificar_contrato(df, contrato)
     contrato_ok = all(v["ok"] for v in verificaciones)
+    if contrato["entrada"]["url"] in df.columns:
+        verificaciones.append(regla_url_repetidas(df, contrato["entrada"]["url"]))
     verificaciones.append(verificar_huella_dvc(csv, "huella igual a la registrada en DVC"))
     archivos = {csv.name: sha256_archivo(csv)}
     filas_extra = 0
