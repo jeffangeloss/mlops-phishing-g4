@@ -5,14 +5,17 @@
 # latencia p50, p95 y p99 por ruta. Si la disponibilidad, la latencia o la tasa de errores
 # superan los umbrales de monitoreo.yaml, el workflow queda en rojo y GitHub avisa por correo.
 #
-# Corre una vez al día, para no gastar las horas del plan gratuito de Render: un ping cada
-# 15 minutos mantendría el servicio siempre despierto y consumiría casi las 750 horas del
-# mes, que se comparten con producción. Un entorno sin servicio configurado se omite.
+# Corre tres veces al día, a las 17:00, 17:30 y 18:00 de Lima, y no más seguido para no gastar
+# las horas del plan gratuito de Render: un ping cada 15 minutos mantendría el servicio siempre
+# despierto y consumiría casi las 750 horas del mes, que se comparten con producción. Un entorno
+# sin servicio configurado se omite.
 name: Monitoreo
 
 on:
   schedule:
+    - cron: "0 22 * * *"   # todos los días a las 17:00 de Lima
     - cron: "30 22 * * *"  # todos los días a las 17:30 de Lima
+    - cron: "0 23 * * *"   # todos los días a las 18:00 de Lima
   workflow_dispatch:
     inputs:
       entorno:
