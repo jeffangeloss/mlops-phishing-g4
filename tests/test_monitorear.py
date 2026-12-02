@@ -1,7 +1,8 @@
-"""Pruebas de la evaluación de umbrales del monitoreo operativo (sin red)."""
+"""Pruebas de la evaluación de umbrales y de la sonda del monitoreo operativo (sin red)."""
 import pytest
 
-from monitorear import evaluar, url_base
+import monitorear
+from monitorear import espera_429, evaluar, resumen_md, sondear, url_base
 
 UMBRALES = {"latencia_p95_max_ms": 500, "tasa_errores_servidor_max": 0.01, "arranque_max_s": 180}
 
@@ -63,3 +64,62 @@ def test_url_base_acepta_https_y_local_y_rechaza_el_resto():
                  "https://user:pw@x.com", "https://@x.com", "https://x.com:abc", ""):
         with pytest.raises(SystemExit):
             url_base(mala)
+
+
+# --- La sonda ante el límite de tasa (429) ---
+
+def sonda_con_respuestas(monkeypatch, n, respuestas):
+    """Corre sondear con n solicitudes y las respuestas dadas, en orden: (resultado, esperas, sin usar)."""
+    pendientes = list(respuestas)
+    esperas = []
+    monkeypatch.setattr(monitorear, "pedir_json", lambda url, cuerpo=None, timeout=30: pendientes.pop(0))
+    return sondear("http://x", n, dormir=esperas.append), esperas, pendientes
+
+
+def test_un_429_se_reintenta_una_vez_tras_esperar_retry_after(monkeypatch):
+    r, esperas, pendientes = sonda_con_respuestas(monkeypatch, 1, [(429, {"retry_after": "7"}), (200, {})])
+    assert esperas == [7.0]
+    assert (r["enviadas"], r["fallidas"], r["limitadas"]) == (1, 0, 0)
+    assert r["latencia_cliente_ms"]["p50"] is not None      # la respuesta del reintento cuenta como exitosa
+    assert pendientes == []
+
+
+def test_el_429_que_se_repite_se_cuenta_aparte_y_no_como_falla(monkeypatch):
+    monkeypatch.setattr(monitorear, "pedir_json", lambda url, cuerpo=None, timeout=30: (429, {"retry_after": "1"}))
+    esperas = []
+    r = sondear("http://x", 3, dormir=esperas.append)
+    assert (r["enviadas"], r["fallidas"], r["limitadas"]) == (3, 0, 3)
+    assert esperas == [1.0, 1.0, 1.0]            # una sola espera por solicitud: no reintenta más de una vez
+    assert r["latencia_cliente_ms"]["p50"] is None
+
+
+def test_la_espera_del_429_tiene_tope_de_60_s_y_un_valor_por_defecto():
+    assert espera_429("7") == 7.0
+    assert espera_429("3600") == 60.0
+    assert espera_429("-5") == 0.0
+    assert espera_429(None) == 5.0 and espera_429("Wed, 21 Oct 2026 07:28:00 GMT") == 5.0
+    assert espera_429("nan") == 5.0 and espera_429("inf") == 60.0
+
+
+def test_otras_fallas_siguen_contando_como_fallidas(monkeypatch):
+    r, _, _ = sonda_con_respuestas(monkeypatch, 2, [(502, {}), (200, {})])
+    assert (r["fallidas"], r["limitadas"]) == (1, 0)
+
+
+def test_los_429_no_rompen_el_criterio_de_fallas_pero_se_reportan_como_configuracion():
+    problemas = evaluar(resumen(), {"enviadas": 30, "fallidas": 0, "limitadas": 5}, 40.0, UMBRALES)
+    assert indicadores(problemas) == {"sonda_limitada_429"}
+    assert "LIMITE_SOLICITUDES_POR_MINUTO" in problemas[0]["mensaje"]
+    # Los 429 no se suman a las fallas: solo 429 no activa la tasa de errores de la sonda...
+    problemas = evaluar(resumen(), {"enviadas": 30, "fallidas": 0, "limitadas": 30}, 40.0, UMBRALES)
+    assert "tasa_errores_sonda" not in indicadores(problemas)
+    # ... y con una falla real se reportan los dos problemas por separado.
+    assert indicadores(evaluar(resumen(), {"enviadas": 30, "fallidas": 1, "limitadas": 5}, 40.0, UMBRALES)) \
+        == {"tasa_errores_sonda", "sonda_limitada_429"}
+
+
+def test_el_resumen_muestra_las_limitadas_y_el_mensaje_del_problema():
+    s = {"enviadas": 30, "fallidas": 0, "limitadas": 4, "latencia_cliente_ms": {"p50": 90.0, "max": 120.0}}
+    problemas = evaluar(resumen(), s, 40.0, UMBRALES)
+    texto = resumen_md("staging", "http://x", 40.0, {}, s, {"rutas": {}}, UMBRALES, problemas)
+    assert "4 limitadas (429)" in texto and "sonda_limitada_429: 4" in texto and "LIMITE_SOLICITUDES_POR_MINUTO" in texto

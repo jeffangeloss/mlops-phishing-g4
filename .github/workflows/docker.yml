@@ -18,6 +18,7 @@ on:
       - src/modelo.py
       - src/comun.py
       - src/exportar_modelo.py
+      - src/criterios.py
       - params.yaml
       - contrato_datos.yaml
       - .github/workflows/docker.yml
@@ -32,6 +33,7 @@ on:
       - src/modelo.py
       - src/comun.py
       - src/exportar_modelo.py
+      - src/criterios.py
       - params.yaml
       - contrato_datos.yaml
       - .github/workflows/docker.yml
@@ -99,18 +101,21 @@ jobs:
               r = json.load(urllib.request.urlopen(req, timeout=10))
               assert r["clase"] in ("phishing", "legitima") and 0 <= r["probabilidad_phishing"] <= 1, r
               assert len(r["caracteristicas"]) == 20, r
+              assert r["aviso"].startswith("Esta clasificación es una evaluación automatizada"), r
               if esperada:
                   assert r["clase"] == esperada, f"{url}: se esperaba {esperada} y respondió {r['clase']}"
               filas.append(f"| `{url}` | {r['clase']} | {r['probabilidad_phishing']:.4f} |")
-          vacia = urllib.request.Request("http://127.0.0.1:7860/predecir", method="POST",
-                                         data=b'{"url": ""}', headers={"Content-Type": "application/json"})
-          try:
-              urllib.request.urlopen(vacia, timeout=10); raise AssertionError("una URL vacía debía rechazarse")
-          except urllib.error.HTTPError as e:
-              assert e.code == 422, e.code
+          # Una URL vacía y una mal formada se rechazan con 422 (errores del cliente, no del servidor).
+          for malo in (b'{"url": ""}', b'{"url": "hola mundo"}'):
+              req = urllib.request.Request("http://127.0.0.1:7860/predecir", method="POST",
+                                           data=malo, headers={"Content-Type": "application/json"})
+              try:
+                  urllib.request.urlopen(req, timeout=10); raise AssertionError(f"{malo!r} debía rechazarse")
+              except urllib.error.HTTPError as e:
+                  assert e.code == 422, (malo, e.code)
           m = json.load(urllib.request.urlopen("http://127.0.0.1:7860/metricas", timeout=10))
           p = m["rutas"]["/predecir"]
-          assert (p["exitosas"], p["errores_cliente"], p["errores_servidor"]) == (3, 1, 0), p
+          assert (p["exitosas"], p["errores_cliente"], p["errores_servidor"]) == (3, 2, 0), p
           assert p["latencia_ms"]["muestras"] == 3, p
           print("GET /metricas ->", json.dumps(p))
           with open("predicciones.md", "w") as f:

@@ -1,22 +1,30 @@
-"""Pruebas del servicio: arranque, salud, validación de la entrada y monitoreo operativo.
+"""Pruebas del servicio: arranque, salud, validación de la entrada, límite de tasa, errores de
+inferencia y monitoreo operativo.
 
 El modelo de estas pruebas es un Pipeline pequeño con el extractor real y un clasificador
 trivial. Con el modelo registrado, el servicio se prueba dentro de la imagen en el
 workflow docker.yml.
 """
 import logging
+from pathlib import Path
 
 import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
 from sklearn.dummy import DummyClassifier
 from sklearn.pipeline import Pipeline
 
 from extractor import ExtractorURL
 from modelo import ModeloConUmbral
+from servicio import AVISO, ERROR_INFERENCIA, LARGO_MAXIMO_URL, LimiteTasa, formato_url_valido, limite_por_minuto
+
+CSV_PHIUSIIL = Path(__file__).resolve().parents[1] / "data" / "raw" / "PhiUSIIL_Phishing_URL_Dataset.csv"
+CSV_LEGITIMAS = Path(__file__).resolve().parents[1] / "data" / "raw" / "legitimas_con_ruta.csv"
 
 
 def cliente_sin_modelo(monkeypatch, tmp_path, **opciones):
     monkeypatch.setenv("MODELO_LOCAL", str(tmp_path))   # carpeta vacía: no hay modelo exportado
+    monkeypatch.delenv("LIMITE_SOLICITUDES_POR_MINUTO", raising=False)
     import servicio
     monkeypatch.setattr(servicio, "LOTE", tmp_path / "lote_servicio.csv")
     servicio.estado.update({"modelo": None, "version": None, "error": None, "origen": None, "linaje": {}})
@@ -113,3 +121,174 @@ def test_las_solicitudes_de_la_sonda_no_entran_al_lote_de_deriva(monkeypatch, tm
         assert c.post("/predecir", json={"url": "https://www.a.com"}, headers={"X-Sonda": "monitoreo"}).status_code == 200
         assert c.post("/predecir", json={"url": "https://www.b.org"}).status_code == 200
     assert len(pd.read_csv(servicio.LOTE)) == 1
+
+
+# --- Formato de la URL (informe 4.4: el endpoint valida el formato) ---
+
+VALIDAS = ["https://www.google.com", "http://a.com", "HTTPS://A.COM/Ruta", "http://192.168.10.5/wp-admin",
+           "https://a.com:8080/x?y=1#z", "https://usuario@a.com/x", "http://a.com/ruta con espacio?q=a b",
+           "http://sub_dominio.a-b.com", "http://a.com/\x91t"]
+INVALIDAS = ["hola mundo", "www.google.com", "ftp://a.com", "javascript:alert(1)", "http://", "https://localhost",
+             "http:///ruta", "http://999.1.1.1", "http://1.2.3", "http://a.com:abc", "http://a.com:99999",
+             "http://a b.com", "http://us er@a.com", "http://a.com/x\ny", "http://a.com/\x00", "http://a..com",
+             "http://a.com\t/x", "http://[::1]/", "http://a.com/x\x7f", "", " "]
+
+
+@pytest.mark.parametrize("url", VALIDAS)
+def test_formato_url_valido_acepta(url):
+    assert formato_url_valido(url)
+
+
+@pytest.mark.parametrize("url", INVALIDAS)
+def test_formato_url_valido_rechaza(url):
+    assert not formato_url_valido(url)
+
+
+def test_las_entradas_con_formato_invalido_responden_422(monkeypatch, tmp_path):
+    with cliente_sin_modelo(monkeypatch, tmp_path) as c:
+        con_modelo(modelo_pequeno())
+        for url in ("hola mundo", "www.google.com", "ftp://a.com", "javascript:alert(1)", "http://",
+                    "https://localhost", "   hola mundo   "):
+            assert c.post("/predecir", json={"url": url}).status_code == 422, url
+
+
+def test_la_validacion_aplica_antes_que_el_503(monkeypatch, tmp_path):
+    with cliente_sin_modelo(monkeypatch, tmp_path) as c:    # sin modelo
+        assert c.post("/predecir", json={"url": "hola mundo"}).status_code == 422
+
+
+def test_url_con_espacios_en_la_ruta_y_con_ipv4_se_acepta_y_urllength_es_su_largo(monkeypatch, tmp_path):
+    with cliente_sin_modelo(monkeypatch, tmp_path) as c:
+        con_modelo(modelo_pequeno())
+        for url in ("https://www.a.com/ruta con espacio?q=a b", "http://192.168.10.5/wp-admin/index.html"):
+            r = c.post("/predecir", json={"url": f"  {url}  "})   # espacios alrededor: la ruta los quita
+            assert r.status_code == 200, r.text
+            assert r.json()["caracteristicas"]["URLLength"] == len(url)
+
+
+def test_la_respuesta_lleva_el_aviso_de_evaluacion_automatizada(monkeypatch, tmp_path):
+    with cliente_sin_modelo(monkeypatch, tmp_path) as c:
+        con_modelo(modelo_pequeno())
+        r = c.post("/predecir", json={"url": "https://www.a.com"})
+        descripcion = c.get("/openapi.json").json()["info"]["description"]
+    assert r.json()["aviso"] == AVISO
+    assert "evaluación automatizada" in AVISO and "evaluación automatizada" in descripcion
+
+
+@pytest.mark.skipif(not (CSV_PHIUSIIL.exists() and CSV_LEGITIMAS.exists()), reason="los CSV de datos no están en el CI")
+def test_ninguna_url_de_los_csv_reales_se_rechaza_por_formato():
+    for ruta in (CSV_PHIUSIIL, CSV_LEGITIMAS):
+        urls = pd.read_csv(ruta, usecols=["URL"], dtype=str, keep_default_na=False)["URL"]
+        rechazadas = [u[:80] for u in urls if len(u) <= LARGO_MAXIMO_URL and not formato_url_valido(u.strip())]
+        assert rechazadas == [], f"{ruta.name}: {len(rechazadas)} rechazadas, por ejemplo {rechazadas[:3]}"
+
+
+# --- Errores durante la inferencia (informe, tabla 4.1) ---
+
+class ModeloQueFallaConLaURL(ModeloQueFalla):
+    def predict_proba(self, X):
+        raise ValueError(f"no pude con {X.iloc[0, 0]}")
+
+
+def test_un_fallo_de_inferencia_responde_500_json_y_no_registra_la_url_ni_el_mensaje(monkeypatch, tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    with cliente_sin_modelo(monkeypatch, tmp_path) as c:
+        con_modelo(ModeloQueFallaConLaURL())
+        r = c.post("/predecir", json={"url": "https://banco.example/login?token=secreto123"})
+        m = c.get("/metricas").json()
+    assert r.status_code == 500
+    assert r.json() == {"detail": ERROR_INFERENCIA}
+    assert "ValueError" in caplog.text and "/predecir" in caplog.text
+    assert "secreto123" not in caplog.text and "banco.example" not in caplog.text and "no pude con" not in caplog.text
+    assert m["rutas"]["/predecir"]["errores_servidor"] == 1      # el middleware lo cuenta como 5xx
+
+
+# --- Límite de tasa ---
+
+class RelojFalso:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def con_limite(maximo, **opciones):
+    import servicio
+    reloj = RelojFalso()
+    servicio.app.state.limite = LimiteTasa(maximo, reloj=reloj, **opciones)   # después del arranque, que crea el suyo
+    return reloj
+
+
+def pedir(c, **cabeceras):
+    return c.post("/predecir", json={"url": "https://www.a.com"}, headers=cabeceras)
+
+
+def test_al_pasar_el_limite_responde_429_con_retry_after_y_vuelve_al_pasar_la_ventana(monkeypatch, tmp_path):
+    with cliente_sin_modelo(monkeypatch, tmp_path) as c:
+        con_modelo(modelo_pequeno())
+        reloj = con_limite(2)
+        assert pedir(c).status_code == 200
+        reloj.t += 10
+        assert pedir(c).status_code == 200
+        r = pedir(c)
+        assert r.status_code == 429 and r.headers["Retry-After"] == "50"   # la primera marca vence en 50 s
+        assert r.json()["detail"]
+        reloj.t += 49
+        assert pedir(c).status_code == 429
+        reloj.t += 1
+        assert pedir(c).status_code == 200
+        m = c.get("/metricas").json()["rutas"]["/predecir"]
+    assert (m["errores_cliente"], m["errores_servidor"]) == (2, 0)      # el 429 no es falla del servidor
+
+
+def test_dos_clientes_distintos_no_comparten_cubeta(monkeypatch, tmp_path):
+    with cliente_sin_modelo(monkeypatch, tmp_path) as c:
+        con_modelo(modelo_pequeno())
+        con_limite(1)
+        assert pedir(c, **{"CF-Connecting-IP": "1.1.1.1"}).status_code == 200
+        assert pedir(c, **{"CF-Connecting-IP": "1.1.1.1"}).status_code == 429
+        assert pedir(c, **{"CF-Connecting-IP": "2.2.2.2"}).status_code == 200
+        assert pedir(c).status_code == 200                    # sin cabecera: la dirección de la conexión
+        assert pedir(c).status_code == 429
+
+
+def test_la_cabecera_x_sonda_no_exime_del_limite(monkeypatch, tmp_path):
+    with cliente_sin_modelo(monkeypatch, tmp_path) as c:
+        con_modelo(modelo_pequeno())
+        con_limite(1)
+        assert pedir(c, **{"X-Sonda": "monitoreo"}).status_code == 200
+        assert pedir(c, **{"X-Sonda": "monitoreo"}).status_code == 429
+
+
+def test_el_limite_solo_aplica_a_predecir(monkeypatch, tmp_path):
+    with cliente_sin_modelo(monkeypatch, tmp_path) as c:
+        con_limite(1)
+        assert [c.get("/salud").status_code for _ in range(3)] == [200] * 3
+        assert [c.get("/metricas").status_code for _ in range(3)] == [200] * 3
+
+
+def test_las_entradas_invalidas_tambien_gastan_del_limite(monkeypatch, tmp_path):
+    with cliente_sin_modelo(monkeypatch, tmp_path) as c:
+        con_limite(1)
+        assert c.post("/predecir", json={"url": "hola mundo"}).status_code == 422
+        assert c.post("/predecir", json={"url": "hola mundo"}).status_code == 429
+
+
+def test_el_limite_por_minuto_sale_de_la_variable_de_entorno(monkeypatch):
+    monkeypatch.delenv("LIMITE_SOLICITUDES_POR_MINUTO", raising=False)
+    assert limite_por_minuto() == 120
+    for valor, esperado in (("5", 5), ("0", 120), ("-3", 120), ("abc", 120), ("", 120)):
+        monkeypatch.setenv("LIMITE_SOLICITUDES_POR_MINUTO", valor)
+        assert limite_por_minuto() == esperado, valor
+
+
+def test_el_limitador_poda_las_claves_vacias_y_no_crece_sin_tope():
+    reloj = RelojFalso()
+    limite = LimiteTasa(1, max_claves=2, reloj=reloj)
+    assert limite.permitir("a")[0] and limite.permitir("b")[0]
+    assert limite.permitir("c") == (True, 0) and len(limite._marcas) == 2     # llena de claves activas: no registra la nueva
+    assert limite.permitir("a")[0] is False
+    reloj.t += 61
+    assert limite.permitir("c")[0] and len(limite._marcas) <= 2               # poda a y b, ya vencidas
+    assert limite.permitir("c")[0] is False

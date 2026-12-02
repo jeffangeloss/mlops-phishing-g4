@@ -7,7 +7,10 @@ Lo corre el workflow monitoreo.yml (todos los días y a pedido) contra el servic
    despertar (disponibilidad).
 2. Envía una sonda: N solicitudes a /predecir con URL de prueba fijas, marcadas con la
    cabecera X-Sonda para que el servicio no las sume al lote de deriva. La sonda cuenta las
-   fallas que el servicio no ve, como un 502 del proxy de Render o un corte de red.
+   fallas que el servicio no ve, como un 502 del proxy de Render o un corte de red. Si el
+   servicio responde 429 (límite de tasa), espera lo que indica Retry-After y reintenta una
+   vez; si el 429 se repite, lo cuenta aparte como "limitada" y lo reporta como problema de
+   configuración, no como falla del servicio.
 3. Lee /metricas (src/metricas_servicio.py), con el volumen, los errores y la latencia
    medidos dentro del servicio, sin la red.
 4. Compara las cifras con los umbrales de monitoreo.yaml, escribe el resumen de la ejecución
@@ -25,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -37,6 +41,8 @@ import yaml
 
 RAIZ = Path(__file__).resolve().parents[1]
 HOSTS_LOCALES = {"127.0.0.1", "localhost"}
+ESPERA_429_MAX_S = 60.0         # tope de la espera de Retry-After antes de reintentar
+ESPERA_429_POR_DEFECTO_S = 5.0  # si el 429 no trae un Retry-After en segundos
 
 # URL fijas de la sonda: cinco con forma de sitio legítimo y cinco con rasgos de phishing.
 # El servicio no las visita; solo analiza el texto. No se evalúa si las clasifica bien.
@@ -76,14 +82,19 @@ def evaluar(metricas: dict, sonda: dict, arranque_s: float | None, umbrales: dic
     """Indicadores que superan su umbral. Una lista vacía significa que el servicio está sano."""
     problemas = []
 
-    def problema(indicador, valor, umbral):
-        problemas.append({"indicador": indicador, "valor": valor, "umbral": umbral})
+    def problema(indicador, valor, umbral, mensaje=None):
+        problemas.append({"indicador": indicador, "valor": valor, "umbral": umbral,
+                          **({"mensaje": mensaje} if mensaje else {})})
 
     if arranque_s is None or arranque_s > umbrales["arranque_max_s"]:
         problema("disponibilidad", arranque_s, umbrales["arranque_max_s"])
     tasa_max = umbrales["tasa_errores_servidor_max"]
     if sonda["enviadas"] and sonda["fallidas"] / sonda["enviadas"] > tasa_max:
         problema("tasa_errores_sonda", round(sonda["fallidas"] / sonda["enviadas"], 4), tasa_max)
+    if sonda.get("limitadas"):   # no suman a las fallas: el servicio funciona, pero su límite es bajo para la sonda
+        problema("sonda_limitada_429", sonda["limitadas"], 0,
+                 "el servicio rechazó solicitudes de la sonda con 429 aun después de reintentar; revise "
+                 "LIMITE_SOLICITUDES_POR_MINUTO en el servicio o baje --n")
     pred = metricas.get("rutas", {}).get("/predecir")
     if not pred or not pred["solicitudes"]:
         problema("solicitudes_predecir", 0, "al menos 1")
@@ -97,6 +108,7 @@ def evaluar(metricas: dict, sonda: dict, arranque_s: float | None, umbrales: dic
 
 
 def pedir_json(url: str, cuerpo: dict | None = None, timeout: float = 30) -> tuple[int, dict]:
+    """(código, JSON). Ante un error HTTP el JSON queda vacío, salvo en el 429, que trae su Retry-After."""
     datos = None if cuerpo is None else json.dumps(cuerpo).encode()
     req = urllib.request.Request(url, data=datos, method="POST" if datos else "GET",
                                  headers={"Content-Type": "application/json", "X-Sonda": "monitoreo"})
@@ -104,7 +116,7 @@ def pedir_json(url: str, cuerpo: dict | None = None, timeout: float = 30) -> tup
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, json.load(r)
     except urllib.error.HTTPError as e:
-        return e.code, {}
+        return e.code, ({"retry_after": e.headers.get("Retry-After")} if e.code == 429 else {})
 
 
 def esperar_salud(base: str, max_s: float) -> tuple[float | None, dict]:
@@ -122,20 +134,38 @@ def esperar_salud(base: str, max_s: float) -> tuple[float | None, dict]:
     return None, salud
 
 
-def sondear(base: str, n: int) -> dict:
-    latencias, fallidas = [], 0
+def espera_429(retry_after) -> float:
+    """Segundos que se espera antes de reintentar un 429: Retry-After, con tope de 60 s."""
+    try:
+        segundos = float(retry_after)
+    except (TypeError, ValueError):
+        return ESPERA_429_POR_DEFECTO_S
+    if math.isnan(segundos):                 # "nan" haría fallar time.sleep
+        return ESPERA_429_POR_DEFECTO_S
+    return min(max(segundos, 0.0), ESPERA_429_MAX_S)
+
+
+def sondear(base: str, n: int, dormir=time.sleep) -> dict:
+    latencias, fallidas, limitadas = [], 0, 0
     for i in range(n):
-        inicio = time.perf_counter()
-        try:
-            codigo, _ = pedir_json(f"{base}/predecir", {"url": URLS_SONDA[i % len(URLS_SONDA)]})
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
-            codigo = None
+        for intento in (1, 2):
+            inicio = time.perf_counter()
+            try:
+                codigo, cuerpo = pedir_json(f"{base}/predecir", {"url": URLS_SONDA[i % len(URLS_SONDA)]})
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+                codigo, cuerpo = None, {}
+            if codigo == 429 and intento == 1:
+                dormir(espera_429(cuerpo.get("retry_after")))
+                continue
+            break
         if codigo == 200:
             latencias.append((time.perf_counter() - inicio) * 1000)
+        elif codigo == 429:
+            limitadas += 1
         else:
             fallidas += 1
     latencias.sort()
-    return {"enviadas": n, "fallidas": fallidas,
+    return {"enviadas": n, "fallidas": fallidas, "limitadas": limitadas,
             "latencia_cliente_ms": {"p50": round(latencias[len(latencias) // 2], 1) if latencias else None,
                                     "max": round(latencias[-1], 1) if latencias else None}}
 
@@ -148,7 +178,8 @@ def resumen_md(entorno: str, base: str, arranque_s, salud: dict, sonda: dict, me
               f"(exportada {salud.get('exportado_utc', 'sin dato')})",
               f"- Disponibilidad: /salud respondió en {arranque_s if arranque_s is not None else 'más de'} s "
               f"(umbral {umbrales['arranque_max_s']} s)",
-              f"- Sonda: {sonda['enviadas']} solicitudes, {sonda['fallidas']} fallidas; latencia vista "
+              f"- Sonda: {sonda['enviadas']} solicitudes, {sonda['fallidas']} fallidas, "
+              f"{sonda.get('limitadas', 0)} limitadas (429); latencia vista "
               f"desde el runner p50 {sonda['latencia_cliente_ms']['p50']} ms, máx. {sonda['latencia_cliente_ms']['max']} ms",
               f"- Métricas del servicio desde {metricas.get('desde_utc', 'sin dato')} "
               f"({metricas.get('segundos_activo', 'sin dato')} s activo), "
@@ -164,7 +195,8 @@ def resumen_md(entorno: str, base: str, arranque_s, salud: dict, sonda: dict, me
                    f"tasa de errores del servidor ≤ {umbrales['tasa_errores_servidor_max']:.0%}."]
     if problemas:
         lineas += ["", "Indicadores fuera de umbral:", ""]
-        lineas += [f"- {p['indicador']}: {p['valor']} (umbral {p['umbral']})" for p in problemas]
+        lineas += [f"- {p['indicador']}: {p['valor']} (umbral {p['umbral']})" + (f". {p['mensaje']}" if p.get("mensaje") else "")
+                   for p in problemas]
     return "\n".join(lineas) + "\n"
 
 
@@ -179,7 +211,7 @@ def main():
 
     arranque_s, salud = esperar_salud(base, umbrales["arranque_max_s"])
     sonda = sondear(base, args.n) if arranque_s is not None else {
-        "enviadas": 0, "fallidas": 0, "latencia_cliente_ms": {"p50": None, "max": None}}
+        "enviadas": 0, "fallidas": 0, "limitadas": 0, "latencia_cliente_ms": {"p50": None, "max": None}}
     metricas = pedir_json(f"{base}/metricas")[1] if arranque_s is not None else {}
     problemas = evaluar(metricas, sonda, arranque_s, umbrales)
 
