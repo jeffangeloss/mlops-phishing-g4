@@ -1,0 +1,25 @@
+# Prueba temporal del reloj de GitHub Actions (02-12-2026).
+#
+# Monitoreo (monitoreo.yml) no recibe ninguna ejecución programada desde el 30-11. Este
+# workflow solo imprime la hora cada 15 minutos, sin despertar ningún servicio de Render,
+# para saber si el evento schedule crea ejecuciones en este repositorio. Se borra al
+# terminar la prueba.
+name: Prueba del reloj
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hora:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Imprimir el evento y la hora
+        env:
+          EVENTO: ${{ github.event_name }}
+        run: echo "Evento $EVENTO a las $(date -u +%FT%TZ)"
