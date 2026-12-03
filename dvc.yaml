@@ -26,6 +26,7 @@ stages:
     cmd: python src/entrenar.py
     deps:
       - src/entrenar.py
+      - src/deriva.py
       - src/extractor.py
       - src/modelo.py
       - src/comun.py
@@ -38,12 +39,13 @@ stages:
       - umbral
       - compuertas.recall_phishing_min
       - modelo
+      - deriva
     metrics:
       - resultados/entrenamiento.json:
           cache: false
 
   compuertas:
-    cmd: python src/compuertas.py evaluar
+    cmd: python src/compuertas.py evaluar --desde-entrenamiento
     deps:
       - src/compuertas.py
       - src/criterios.py

@@ -8,6 +8,7 @@ en /salud, de modo que la imagen siempre declara qué modelo lleva.
 Con --exigir-aprobacion (lo usa el despliegue), solo exporta versiones aprobadas en G6 que
 además cumplen hoy los criterios de recall, precisión, F1 y tasa de falsos positivos (criterios.py),
 medidos con las métricas de su run.
+Con --exigir-compuertas (staging), exige un resultado favorable de G3 a G5 y descarta rechazos de G6.
 
 Uso:
   python src/exportar_modelo.py --alias candidata --destino modelo
@@ -63,8 +64,11 @@ def main():
     grupo.add_argument("--alias", help="alias del registro, por ejemplo candidata o preproduccion")
     grupo.add_argument("--version", help="número de versión del registro")
     ap.add_argument("--destino", default="modelo", help="carpeta de salida (se reemplaza)")
-    ap.add_argument("--exigir-aprobacion", action="store_true",
-                    help="falla si la versión no está aprobada en G6 o no cumple hoy los criterios (despliegue)")
+    control = ap.add_mutually_exclusive_group()
+    control.add_argument("--exigir-aprobacion", action="store_true",
+                         help="exige G6 y los criterios vigentes de G3 (producción)")
+    control.add_argument("--exigir-compuertas", action="store_true",
+                         help="exige G3 a G5 y descarta rechazos de G6 (staging)")
     args = ap.parse_args()
 
     params = cargar_params()
@@ -83,6 +87,12 @@ def main():
         motivo = motivo_no_exportable(mv, cliente.get_run(mv.run_id), params["compuertas"])
         if motivo:
             salir_con_error(motivo)
+    if args.exigir_compuertas:
+        if mv.tags.get("g6_decision") == "rechazada":
+            salir_con_error(f"La versión {mv.version} fue rechazada en G6 y no se exporta a staging.")
+        if mv.tags.get("compuertas_automaticas") != "pendiente_G6" or mv.tags.get("estado") == "rechazada":
+            salir_con_error(f"La versión {mv.version} no tiene un resultado favorable de G3 a G5 "
+                            "y no se exporta a staging.")
 
     destino = Path(args.destino)
     destino = destino if destino.is_absolute() else RAIZ / destino

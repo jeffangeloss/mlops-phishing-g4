@@ -12,11 +12,10 @@ Dos formas de cargar el modelo:
   qué versión lleva (versión, umbral, huella de datos, commit y compuertas).
 - En desarrollo, sin MODELO_LOCAL, busca en el registro la versión con alias "preproduccion".
 
-Cada petición agrega sus 20 características a resultados/lote_servicio.csv para el
-monitoreo de deriva. La URL no se guarda, porque puede llevar parámetros con datos
-personales (recomendación de seguridad del informe). Las peticiones de la sonda de
-monitoreo (cabecera X-Sonda, src/monitorear.py) no entran a ese lote, para que el tráfico
-sintético no se confunda con las URL reales.
+Cuando se configura PostgreSQL, el servicio conserva conteos horarios por intervalo de
+las características supervisadas y expone el índice de estabilidad poblacional en /deriva.
+Cada referencia viaja con el modelo. Se excluyen las solicitudes de la sonda (X-Sonda)
+y los conteos se guardan sin URL ni observaciones individuales.
 
 Monitoreo operativo: un middleware mide cada solicitud (ruta, código y duración), la
 escribe en el registro del servicio sin la URL y la suma a las métricas que expone
@@ -33,7 +32,6 @@ Uso (desde la raíz del repositorio, con el entorno activado):
   MODELO_LOCAL=modelo uvicorn servicio:app --app-dir src --port 8000
   Documentación interactiva: http://127.0.0.1:8000/docs
 """
-import csv
 import ipaddress
 import json
 import logging
@@ -43,9 +41,8 @@ import re
 import threading
 import time
 from collections import deque
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
-from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 import pandas as pd
@@ -53,14 +50,14 @@ from comun import (ALIAS_PREPRODUCCION, RAIZ, cargar_contrato, cargar_params, co
                    prob_phishing, version_con_alias)
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
+from psycopg import Error as ErrorPostgres
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.routing import Match
 
 import mlflow.sklearn  # después de comun, que configura variables de entorno de MLflow
-from extractor import CARACTERISTICAS
+from deriva_trafico import AlmacenDeriva
 from metricas_servicio import MetricasServicio
 
-LOTE = RAIZ / "resultados" / "lote_servicio.csv"
 UMBRAL_POR_DEFECTO = 0.5  # solo si el modelo registrado no trae su propio umbral de decisión
 LARGO_MAXIMO_URL = 2048
 AVISO = ("Esta clasificación es una evaluación automatizada a partir de las características léxicas de la URL "
@@ -97,21 +94,29 @@ async def ciclo_de_vida(app: FastAPI):
     if os.environ.get("MODELO_LOCAL"):
         carpeta = Path(os.environ["MODELO_LOCAL"])
         cargar_desde_carpeta(carpeta if carpeta.is_absolute() else RAIZ / carpeta)
-        yield
-        return
-    params = cargar_params()
-    cliente = configurar_mlflow(params)
-    nombre = params["modelo"]["nombre_registro"]
-    mv = version_con_alias(cliente, nombre, ALIAS_PREPRODUCCION)
-    if mv is None:
-        estado["error"] = (f"No hay versión con alias '{ALIAS_PREPRODUCCION}'. "
-                           "Apruébenla con el workflow Aprobación G6.")
     else:
-        estado["modelo"] = mlflow.sklearn.load_model(f"models:/{nombre}@{ALIAS_PREPRODUCCION}")
-        estado["version"] = mv.version
-        estado["huella_datos"] = mv.tags.get("huella_datos_sha256")
-        estado["origen"] = "registro"
-    yield
+        params = cargar_params()
+        cliente = configurar_mlflow(params)
+        nombre = params["modelo"]["nombre_registro"]
+        mv = version_con_alias(cliente, nombre, ALIAS_PREPRODUCCION)
+        if mv is None:
+            estado["error"] = (f"No hay versión con alias '{ALIAS_PREPRODUCCION}'. "
+                               "Apruébenla con el workflow Aprobación G6.")
+        else:
+            estado["modelo"] = mlflow.sklearn.load_model(f"models:/{nombre}/{mv.version}")
+            estado["version"] = mv.version
+            estado["huella_datos"] = mv.tags.get("huella_datos_sha256")
+            estado["origen"] = "registro"
+    dsn = os.environ.get("DERIVA_DATABASE_URL")
+    app.state.deriva = None
+    app.state.deriva_configurada = bool(dsn)
+    with ExitStack() as recursos:
+        if dsn:
+            try:
+                app.state.deriva = recursos.enter_context(AlmacenDeriva(dsn, os.environ.get("DERIVA_ENTORNO", "")))
+            except (ErrorPostgres, ValueError) as exc:
+                registro.warning("Configuración de deriva no disponible (%s)", type(exc).__name__)
+        yield
 
 
 class LimiteTasa:
@@ -200,7 +205,7 @@ def ruta_de(request: Request) -> str:
 async def medir(request: Request, call_next):
     """Mide cada solicitud y la registra sin la URL ni el cuerpo."""
     ruta = ruta_de(request)
-    if ruta == "/metricas":          # consultar las métricas no las altera
+    if ruta in {"/metricas", "/deriva"}:   # consultar el monitoreo no altera las métricas
         return await call_next(request)
     inicio = time.perf_counter()
     codigo = 500                     # si la ruta lanza una excepción no controlada, responde 500
@@ -300,8 +305,13 @@ def predecir(entrada: EntradaURL, request: Request):
         fila = pd.DataFrame({cargar_contrato()["entrada"]["url"]: [url]})
         p = float(prob_phishing(estado["modelo"], fila)[0])
         caracteristicas = estado["modelo"].named_steps["extractor"].transform(fila).iloc[0].to_dict()
-        if not request.headers.get("x-sonda"):
-            registrar_en_lote(caracteristicas)
+        referencia = getattr(estado["modelo"], "referencia_deriva", None)
+        almacen = request.app.state.deriva
+        if almacen and referencia and estado["version"] is not None and not request.headers.get("x-sonda"):
+            try:
+                almacen.registrar(estado["version"], referencia, caracteristicas)
+            except ErrorPostgres as exc:
+                registro.warning("No se pudo guardar un conteo de deriva (%s)", type(exc).__name__)
         umbral = float(getattr(estado["modelo"], "umbral", UMBRAL_POR_DEFECTO))  # elegido en validación
         return {"probabilidad_phishing": round(p, 6), "umbral": umbral,
                 "clase": "phishing" if p >= umbral else "legitima", "version_modelo": estado["version"],
@@ -314,12 +324,20 @@ def predecir(entrada: EntradaURL, request: Request):
         return JSONResponse(status_code=500, content={"detail": ERROR_INFERENCIA})
 
 
-def registrar_en_lote(caracteristicas: dict) -> None:
-    """Agrega las características de la petición (no la URL) al lote del monitoreo de deriva."""
-    LOTE.parent.mkdir(parents=True, exist_ok=True)
-    nuevo = not LOTE.exists()
-    with open(LOTE, "a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=["fecha_utc"] + CARACTERISTICAS)
-        if nuevo:
-            w.writeheader()
-        w.writerow({"fecha_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), **caracteristicas})
+@app.get("/deriva")
+def informe_deriva(request: Request) -> dict:
+    """Resumen de los últimos 24 bloques horarios del modelo activo."""
+    almacen = request.app.state.deriva
+    version = estado["version"]
+    referencia = getattr(estado["modelo"], "referencia_deriva", None)
+    if almacen is None:
+        situacion = "indisponible" if request.app.state.deriva_configurada else "desactivada"
+    elif version is None or not referencia:
+        situacion = "sin_referencia"
+    else:
+        try:
+            return almacen.informe(version, referencia)
+        except ErrorPostgres as exc:
+            registro.warning("No se pudieron leer los conteos de deriva (%s)", type(exc).__name__)
+            situacion = "indisponible"
+    return {"estado": situacion, "version_modelo": version, "muestras": None, "resultados": []}

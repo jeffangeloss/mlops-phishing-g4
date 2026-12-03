@@ -12,3 +12,6 @@ mlflow-skinny==3.16.1
 fastapi==0.141.1
 uvicorn==0.54.0
 pyyaml==6.0.3
+psycopg==3.3.9
+psycopg-binary==3.3.9
+psycopg-pool==3.3.3

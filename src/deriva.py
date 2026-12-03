@@ -11,7 +11,6 @@ con el lote. Umbrales del informe (Tabla 5): menor que 0,1 estable; entre 0,1 y
 
 Uso:
   python src/deriva.py --lote prueba                         (partición de prueba; control, PSI cercano a 0)
-  python src/deriva.py --lote resultados/lote_servicio.csv   (peticiones recibidas por el servicio)
   python src/deriva.py --lote ruta/a/otro_lote.csv           (CSV con esas columnas o con una columna URL)
 """
 import argparse
@@ -43,19 +42,61 @@ def bordes_desde_entrenamiento(x_ent: pd.Series, n_intervalos: int) -> np.ndarra
     return np.unique(np.quantile(x_ent, np.linspace(0, 1, n_intervalos + 1)[1:-1]))
 
 
-def proporciones(x: pd.Series, bordes: np.ndarray) -> np.ndarray:
+def conteos_por_intervalo(x: pd.Series, bordes: np.ndarray) -> np.ndarray:
     # np.searchsorted asigna cada valor a su intervalo; los extremos quedan abiertos,
     # así un valor mayor que todo lo visto en entrenamiento cae en el último intervalo.
     idx = np.searchsorted(bordes, x.to_numpy(), side="right")
-    conteo = np.bincount(idx, minlength=len(bordes) + 1)
+    return np.bincount(idx, minlength=len(bordes) + 1)
+
+
+def proporciones(x: pd.Series, bordes: np.ndarray) -> np.ndarray:
+    conteo = conteos_por_intervalo(x, bordes)
     return conteo / conteo.sum()
+
+
+def psi_desde_conteos(referencia, observados) -> float:
+    n_ref, n_obs = np.asarray(referencia), np.asarray(observados)
+    p_ref = np.clip(n_ref / n_ref.sum(), EPS, None)
+    p_obs = np.clip(n_obs / n_obs.sum(), EPS, None)
+    return float(np.sum((p_obs - p_ref) * np.log(p_obs / p_ref)))
 
 
 def psi(x_ent: pd.Series, x_lote: pd.Series, n_intervalos: int) -> float:
     bordes = bordes_desde_entrenamiento(x_ent, n_intervalos)
-    p_ent = np.clip(proporciones(x_ent, bordes), EPS, None)
-    p_lote = np.clip(proporciones(x_lote, bordes), EPS, None)
-    return float(np.sum((p_lote - p_ent) * np.log(p_lote / p_ent)))
+    return psi_desde_conteos(conteos_por_intervalo(x_ent, bordes), conteos_por_intervalo(x_lote, bordes))
+
+
+def crear_referencia(caracteristicas: pd.DataFrame, cfg: dict) -> dict:
+    """Fija los intervalos y sus conteos con las filas que ajustan el modelo."""
+    columnas = {}
+    for nombre in cfg["caracteristicas"]:
+        valores = caracteristicas[nombre]
+        bordes = bordes_desde_entrenamiento(valores, cfg["intervalos"])
+        columnas[nombre] = {"bordes": bordes.tolist(), "conteos": conteos_por_intervalo(valores, bordes).tolist()}
+    return {"columnas": columnas, "minimo_muestras": MIN_FILAS,
+            "umbrales": {"revision": cfg["psi_revision"], "alerta": cfg["psi_alerta"]}}
+
+
+def resumir_conteos(referencia: dict, observados: dict) -> dict:
+    frecuencias = [(nombre, ref["conteos"], observados.get(nombre, [0] * len(ref["conteos"])))
+                   for nombre, ref in referencia["columnas"].items()]
+    muestras = min(sum(reales) for _, _, reales in frecuencias)
+    umbrales = referencia["umbrales"]
+    minimo = referencia["minimo_muestras"]
+    resultados = []
+    estado = "sin_muestras" if muestras == 0 else "muestra_insuficiente"
+    if muestras >= minimo:
+        valores = [(nombre, psi_desde_conteos(ref, reales)) for nombre, ref, reales in frecuencias]
+        resultados = [{"caracteristica": nombre, "psi": round(valor, 6)} for nombre, valor in valores]
+        maximo = max(valor for _, valor in valores)
+        if maximo >= umbrales["alerta"]:
+            estado = "alerta"
+        elif maximo >= umbrales["revision"]:
+            estado = "revision"
+        else:
+            estado = "estable"
+    return {"estado": estado, "muestras": muestras, "minimo_muestras": minimo,
+            "umbrales": umbrales, "resultados": resultados}
 
 
 def main():
@@ -77,8 +118,7 @@ def main():
         ruta = Path(args.lote).expanduser()
         ruta = ruta if ruta.is_absolute() else RAIZ / ruta
         if not ruta.exists():
-            salir_con_error(f"No existe el lote {ruta}. Usen 'prueba', resultados/lote_servicio.csv "
-                            "(se crea al probar la API) o la ruta de un CSV propio.")
+            salir_con_error(f"No existe el lote {ruta}. Usen 'prueba' o la ruta de un CSV propio.")
         lote, nombre_lote = pd.read_csv(ruta), ruta.name
         if col_url in lote.columns:   # un lote de URL se convierte con el mismo extractor
             lote = extractor.transform(lote)

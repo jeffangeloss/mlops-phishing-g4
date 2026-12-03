@@ -18,6 +18,7 @@ Sigue la Figura 7 del informe:
 Cada decisión, de aprobación o de rechazo, queda como etiqueta de la versión en
 el registro de modelos, con su motivo.
 
+La versión recién entrenada recibe el alias "candidata" después de superar G3 a G5.
 Una versión rechazada (G3 a G5 o G6) pierde el alias "candidata", para que el CD de staging
 no la despliegue sin aprobación. El rechazo automático (G3 a G5) se reconsidera al evaluar de
 nuevo: si pasa, vuelve a "candidata" sin alias. El rechazo de G6 es firme: evaluar actualiza
@@ -25,7 +26,8 @@ las etiquetas de G3 a G5 y compuertas_automaticas, pero no toca estado ni motivo
 que entrenar una versión nueva.
 
 Uso:
-  python src/compuertas.py evaluar [--version N]        (G3, G4, G5; la usa DVC)
+  python src/compuertas.py evaluar --desde-entrenamiento  (G3 a G5; la usa DVC)
+  python src/compuertas.py evaluar [--version N]          (versión explícita o alias candidata)
   python src/compuertas.py aprobar --version N --aprobador "Nombre Apellido"   (G6)
   python src/compuertas.py rechazar --version N --aprobador "Nombre" --motivo "texto"
   python src/compuertas.py estado                        (lista versiones y decisiones)
@@ -43,6 +45,7 @@ from criterios import APROBADA, FALLA, evaluar_criterios
 import mlflow.sklearn  # después de comun, que configura variables de entorno de MLflow
 
 SALIDA = RAIZ / "resultados" / "compuertas.json"
+RESULTADO_ENTRENAMIENTO = RAIZ / "resultados" / "entrenamiento.json"
 NO_EVALUADA, NO_APLICA = "no_evaluada", "no_aplica"   # APROBADA y FALLA vienen de criterios.py
 
 
@@ -155,13 +158,23 @@ def obtener_version(cliente, nombre, version):
 
 
 def evaluar(args, params, cliente, nombre):
-    version = args.version
-    if version is None:
+    if args.version is not None:
+        mv = obtener_version(cliente, nombre, args.version)
+    elif getattr(args, "desde_entrenamiento", False):
+        try:
+            resultado_entrenamiento = json.loads(RESULTADO_ENTRENAMIENTO.read_text(encoding="utf-8"))
+            version = resultado_entrenamiento["version"]
+            run_id = resultado_entrenamiento["run_id"]
+        except (OSError, ValueError, KeyError, TypeError):
+            salir_con_error("No se pudo identificar la corrida en resultados/entrenamiento.json.")
+        mv = obtener_version(cliente, nombre, version)
+        if mv.run_id != run_id:
+            salir_con_error(f"La versión {mv.version} no corresponde a la corrida de entrenamiento.")
+    else:
         mv = version_con_alias(cliente, nombre, ALIAS_CANDIDATA)
         if mv is None:
-            salir_con_error("No hay versión con alias 'candidata'. Ejecuta antes src/entrenar.py.")
-    else:
-        mv = obtener_version(cliente, nombre, version)
+            salir_con_error("No hay versión con alias 'candidata'. Para evaluar una corrida nueva, "
+                            "usa evaluar --desde-entrenamiento.")
     modelo = mlflow.sklearn.load_model(f"models:/{nombre}/{mv.version}")
 
     g3 = compuerta_g3(cliente, mv, params)
@@ -191,6 +204,11 @@ def evaluar(args, params, cliente, nombre):
     resultado = {"version": mv.version, "G3": g3, "G4": g4, "G5": g5, "decision": decision,
                  "motivos_rechazo": rechazos, "linaje_completo": completo, "linaje_faltante": faltan}
     escribir_json(SALIDA, resultado)
+    if decision == "pendiente_G6" and mv.tags.get("estado") == "pendiente_evaluacion" and not mv.tags.get("g6_decision"):
+        anterior = version_con_alias(cliente, nombre, ALIAS_CANDIDATA)
+        if anterior is None or int(anterior.version) < int(mv.version):
+            cliente.set_registered_model_alias(nombre, ALIAS_CANDIDATA, mv.version)
+        cliente.set_model_version_tag(nombre, mv.version, "estado", "candidata")
     for g in ("G3", "G4", "G5"):
         print(f"  [{resultado[g]['decision']:>11}] {g}: {resultado[g]['motivo']}")
     print(f"[compuertas] Versión {mv.version}: {decision}. Linaje completo: {completo}"
@@ -299,7 +317,11 @@ def estado(args, params, cliente, nombre):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="comando")
-    p = sub.add_parser("evaluar"); p.add_argument("--version")
+    p = sub.add_parser("evaluar")
+    origen = p.add_mutually_exclusive_group()
+    origen.add_argument("--version")
+    origen.add_argument("--desde-entrenamiento", action="store_true",
+                        help="evalúa la versión indicada en resultados/entrenamiento.json")
     p = sub.add_parser("aprobar"); p.add_argument("--version", required=True)
     p.add_argument("--aprobador", required=True)
     p.add_argument("--exigir-ci", action="store_true",

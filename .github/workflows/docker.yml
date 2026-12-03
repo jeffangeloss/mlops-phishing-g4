@@ -13,6 +13,8 @@ on:
       - requirements-servicio.txt
       - requirements-servicio.lock
       - src/servicio.py
+      - src/deriva.py
+      - src/deriva_trafico.py
       - src/metricas_servicio.py
       - src/extractor.py
       - src/modelo.py
@@ -28,6 +30,8 @@ on:
       - requirements-servicio.txt
       - requirements-servicio.lock
       - src/servicio.py
+      - src/deriva.py
+      - src/deriva_trafico.py
       - src/metricas_servicio.py
       - src/extractor.py
       - src/modelo.py

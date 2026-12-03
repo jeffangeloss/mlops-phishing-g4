@@ -25,6 +25,19 @@ def test_dentro_de_los_umbrales_no_hay_problemas():
     assert evaluar(resumen(), sonda(), 40.0, UMBRALES) == []
 
 
+def test_el_monitoreo_alerta_por_deriva_concluyente_y_reporta_muestra_pequena():
+    alerta = {"estado": "alerta", "muestras": 100, "umbrales": {"alerta": 0.25},
+              "resultados": [{"caracteristica": "URLLength", "psi": 0.32}]}
+    insuficiente = {"estado": "muestra_insuficiente", "muestras": 2, "resultados": []}
+    assert indicadores(evaluar(resumen(), sonda(), 40.0, UMBRALES, deriva=alerta)) == {"deriva_entradas"}
+    assert evaluar(resumen(), sonda(), 40.0, UMBRALES, deriva=insuficiente) == []
+
+
+def test_consultar_deriva_admite_imagenes_anteriores(monkeypatch):
+    monkeypatch.setattr(monitorear, "pedir_json", lambda url: (404, {}))
+    assert monitorear.consultar_deriva("http://localhost") == {"estado": "sin_endpoint"}
+
+
 def test_los_limites_exactos_todavia_cumplen():
     assert evaluar(resumen(p95=500.0, errores=1), sonda(), 180.0, UMBRALES) == []
 

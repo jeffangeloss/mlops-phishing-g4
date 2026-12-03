@@ -1,4 +1,5 @@
 """Pruebas del estado de una versión tras evaluar, rechazar y aprobar, con un cliente falso y sin red."""
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -31,6 +32,9 @@ class ClienteFalso:
 
     def delete_registered_model_alias(self, nombre, alias):
         del self.alias[alias]
+
+    def set_registered_model_alias(self, nombre, alias, version):
+        self.alias[alias] = str(version)
 
 
 MV = SimpleNamespace(version="3")
@@ -121,7 +125,7 @@ def test_aprobar_distingue_rechazo_g6_del_automatico(capsys):
 
 
 # ---------------------------------------------------------------- evaluar completo, sin modelo
-def _evaluar(monkeypatch, tmp_path, c, g3="aprobada"):
+def _evaluar(monkeypatch, tmp_path, c, g3="aprobada", args=None):
     """Corre evaluar() con G3 a G5, el modelo y el linaje sustituidos; devuelve la salida."""
     import compuertas
     monkeypatch.setattr(compuertas.mlflow.sklearn, "load_model", lambda uri: None)
@@ -130,7 +134,8 @@ def _evaluar(monkeypatch, tmp_path, c, g3="aprobada"):
     monkeypatch.setattr(compuertas, "compuerta_g5", lambda *a: {"decision": "no_aplica", "motivo": "g5"})
     monkeypatch.setattr(compuertas, "linaje_completo", lambda *a: (True, []))
     monkeypatch.setattr(compuertas, "SALIDA", tmp_path / "compuertas.json")
-    compuertas.evaluar(SimpleNamespace(version="3"), {"compuertas": {"exigir_g4": True}}, c, "m")
+    args = args or SimpleNamespace(version="3")
+    compuertas.evaluar(args, {"compuertas": {"exigir_g4": True}}, c, "m")
 
 
 def test_evaluar_mantiene_rechazo_g6_y_no_sugiere_aprobar(monkeypatch, tmp_path, capsys):
@@ -151,3 +156,37 @@ def test_evaluar_rechazo_automatico_quita_alias_y_lo_dice(monkeypatch, tmp_path,
     salida = capsys.readouterr().out
     assert c.tags["estado"] == FALLA and c.tags["motivo_rechazo"] == "G3: g3"
     assert ALIAS_CANDIDATA not in c.alias and "Se quitó el alias" in salida
+
+
+@pytest.mark.parametrize("g3", ["aprobada", FALLA])
+def test_evaluar_la_corrida_publica_el_alias_solo_si_pasa(monkeypatch, tmp_path, g3):
+    import compuertas
+
+    cliente = ClienteFalso(tags={"estado": "pendiente_evaluacion"}, alias={ALIAS_CANDIDATA: "2"})
+    cliente.versiones["2"] = SimpleNamespace(version="2", run_id="anterior", tags={})
+    entrenamiento = tmp_path / "entrenamiento.json"
+    entrenamiento.write_text(json.dumps({"version": "3", "run_id": "r"}))
+    monkeypatch.setattr(compuertas, "RESULTADO_ENTRENAMIENTO", entrenamiento)
+
+    args = SimpleNamespace(version=None, desde_entrenamiento=True)
+    _evaluar(monkeypatch, tmp_path, cliente, g3=g3, args=args)
+
+    pasa = g3 == "aprobada"
+    assert cliente.tags["estado"] == ("candidata" if pasa else FALLA)
+    assert cliente.alias[ALIAS_CANDIDATA] == ("3" if pasa else "2")
+
+
+def test_evaluar_la_corrida_rechaza_un_run_de_otro_registro(monkeypatch, tmp_path, capsys):
+    import compuertas
+
+    cliente = ClienteFalso(tags={"estado": "pendiente_evaluacion"})
+    entrenamiento = tmp_path / "entrenamiento.json"
+    entrenamiento.write_text(json.dumps({"version": "3", "run_id": "otro"}))
+    monkeypatch.setattr(compuertas, "RESULTADO_ENTRENAMIENTO", entrenamiento)
+
+    args = SimpleNamespace(version=None, desde_entrenamiento=True)
+    with pytest.raises(SystemExit) as salida:
+        _evaluar(monkeypatch, tmp_path, cliente, args=args)
+    assert salida.value.code == 1
+    assert "no corresponde a la corrida" in capsys.readouterr().err
+    assert cliente.alias == {}

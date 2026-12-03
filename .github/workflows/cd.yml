@@ -6,7 +6,7 @@
 # el mismo artefacto").
 #
 # Dos entornos, cada uno con su propio servicio de Render:
-# - staging: recibe la versión "candidata" (o la que se indique), para probarla antes de
+# - staging: recibe la versión "candidata" (o la que se indique si supera G3 a G5), para probarla antes de
 #   aprobarla en G6. Se lanza a pedido desde Actions.
 # - produccion: recibe solo una versión aprobada en G6 (alias "preproduccion" o la que se
 #   indique, que también debe estar aprobada). Corre al fusionar una release en main y a
@@ -82,7 +82,7 @@ jobs:
             python src/exportar_modelo.py "${sel[@]}" --destino modelo --exigir-aprobacion
           else
             if [[ -n "$VERSION" ]]; then sel=(--version "$VERSION"); else sel=(--alias candidata); fi
-            python src/exportar_modelo.py "${sel[@]}" --destino modelo
+            python src/exportar_modelo.py "${sel[@]}" --destino modelo --exigir-compuertas
           fi
           v=$(python -c "import json; print(json.load(open('modelo/version.json'))['version'])")
           e=$(python -c "import json; print(json.load(open('modelo/version.json'))['exportado_utc'])")

@@ -28,6 +28,7 @@ on:
       - src/comun.py
       - src/datos.py
       - src/entrenar.py
+      - src/deriva.py
       - src/extractor.py
       - src/modelo.py
       - src/compuertas.py

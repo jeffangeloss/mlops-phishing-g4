@@ -7,10 +7,12 @@ workflow docker.yml.
 """
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
+from psycopg import OperationalError
 from sklearn.dummy import DummyClassifier
 from sklearn.pipeline import Pipeline
 
@@ -25,8 +27,8 @@ CSV_LEGITIMAS = Path(__file__).resolve().parents[1] / "data" / "raw" / "legitima
 def cliente_sin_modelo(monkeypatch, tmp_path, **opciones):
     monkeypatch.setenv("MODELO_LOCAL", str(tmp_path))   # carpeta vacía: no hay modelo exportado
     monkeypatch.delenv("LIMITE_SOLICITUDES_POR_MINUTO", raising=False)
+    monkeypatch.delenv("DERIVA_DATABASE_URL", raising=False)
     import servicio
-    monkeypatch.setattr(servicio, "LOTE", tmp_path / "lote_servicio.csv")
     servicio.estado.update({"modelo": None, "version": None, "error": None, "origen": None, "linaje": {}})
     return TestClient(servicio.app, **opciones)
 
@@ -114,13 +116,43 @@ def test_una_excepcion_no_controlada_cuenta_como_error_500(monkeypatch, tmp_path
     assert m["rutas"]["/predecir"]["errores_servidor"] == 1
 
 
-def test_las_solicitudes_de_la_sonda_no_entran_al_lote_de_deriva(monkeypatch, tmp_path):
+def test_las_solicitudes_de_la_sonda_no_entran_a_la_deriva(monkeypatch, tmp_path):
     import servicio
+    observaciones = []
     with cliente_sin_modelo(monkeypatch, tmp_path) as c:
-        con_modelo(modelo_pequeno())
+        servicio.app.state.deriva = SimpleNamespace(registrar=lambda *args: observaciones.append(args))
+        modelo = modelo_pequeno()
+        modelo.referencia_deriva = {"referencia": "prueba"}
+        con_modelo(modelo)
         assert c.post("/predecir", json={"url": "https://www.a.com"}, headers={"X-Sonda": "monitoreo"}).status_code == 200
         assert c.post("/predecir", json={"url": "https://www.b.org"}).status_code == 200
-    assert len(pd.read_csv(servicio.LOTE)) == 1
+    assert len(observaciones) == 1
+    assert observaciones[0][0:2] == ("prueba", modelo.referencia_deriva)
+    assert "URL" not in observaciones[0][2]
+
+
+def test_deriva_informa_si_el_modelo_anterior_no_tiene_referencia(monkeypatch, tmp_path):
+    import servicio
+    with cliente_sin_modelo(monkeypatch, tmp_path) as c:
+        servicio.app.state.deriva = SimpleNamespace()
+        con_modelo(modelo_pequeno())
+        assert c.get("/deriva").json()["estado"] == "sin_referencia"
+
+
+def test_la_caida_de_postgres_no_rompe_la_inferencia(monkeypatch, tmp_path, caplog):
+    import servicio
+
+    def falla(*_):
+        raise OperationalError("detalle privado")
+
+    with cliente_sin_modelo(monkeypatch, tmp_path) as c:
+        servicio.app.state.deriva = SimpleNamespace(registrar=falla, informe=falla)
+        modelo = modelo_pequeno()
+        modelo.referencia_deriva = {"referencia": "prueba"}
+        con_modelo(modelo)
+        assert c.post("/predecir", json={"url": "https://www.a.com"}).status_code == 200
+        assert c.get("/deriva").json()["estado"] == "indisponible"
+    assert "detalle privado" not in caplog.text
 
 
 # --- Formato de la URL (informe 4.4: el endpoint valida el formato) ---

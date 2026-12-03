@@ -85,7 +85,7 @@ El repositorio sigue GitFlow. El código avanza por ramas y el modelo avanza por
 | Rama | Uso | Qué corre |
 |---|---|---|
 | `feature/<tarea>` | Una por integrante o por tarea, creada desde `develop`. Entra a `develop` después de traer lo último del equipo | CI |
-| `develop` | Integración y rama por defecto | CI y CT, que registra versiones `candidata` |
+| `develop` | Integración y rama por defecto | CI y CT. El alias `candidata` se asigna después de superar G3 a G5 |
 | `release/<versión>` | Se crea desde `develop` para preparar una entrega y solo admite correcciones. Entra a `main` y vuelve a `develop` | CI |
 | `main` | Producción. Solo recibe `release/*` y `hotfix/*`, y cada entrega lleva su etiqueta (`v1.0`) | CD del modelo aprobado |
 | `hotfix/<tema>` | Corrección urgente creada desde `main`. Vuelve a `main` y a `develop` | CI |
@@ -122,7 +122,7 @@ El workflow **CD** construye la imagen con el modelo exportado, la prueba, la pu
 
 | Entorno | Modelo que recibe | Cuándo corre |
 |---|---|---|
-| staging | la versión `candidata` (o la que se indique) | a pedido, para probar el modelo antes de aprobarlo en G6 |
+| staging | la versión `candidata` o una versión indicada que supera G3 a G5 y carece de un rechazo en G6 | a pedido, para probar el modelo antes de aprobarlo en G6 |
 | produccion | solo una versión aprobada en G6 que cumple los criterios de G3 | al fusionar una release en `main` y a pedido |
 
 La URL de cada servicio va en la variable `RENDER_URL_<ENTORNO>`. Es pública, así que cualquiera que la tenga puede consultar la API. El código de este repositorio también es público, pero la imagen y el modelo siguen privados, porque GitHub Container Registry y DagsHub no los entregan sin credenciales.
@@ -136,7 +136,7 @@ Los pasos 1 a 3 y 7 se hacen una sola vez por repositorio, y los pasos 4 a 6, un
 1. En DagsHub se crea un repositorio para el proyecto, se apuntan `.dvc/config` y `.env.example` a él y se suben los tres conjuntos de datos con `dvc push`.
 2. En GitHub, en *Settings → Secrets and variables → Actions*, se guardan el secreto `DAGSHUB_TOKEN` y las variables `DAGSHUB_USER` y `MLFLOW_TRACKING_URI`.
 3. En el paquete `mlops-phishing-api` de GitHub Container Registry, este repositorio recibe el rol Write en el acceso de Actions.
-4. El CT se lanza a pedido en `develop` y registra una versión con el alias `candidata`, y para producción esa versión se aprueba en G6 desde una cuenta distinta de quien la entrena. Después se lanza el CD a pedido para el entorno, que, sin servicio de Render configurado, publica la imagen con la etiqueta del entorno y termina con un aviso.
+4. El CT se lanza a pedido en `develop` y registra una versión. Si supera G3 a G5, recibe el alias `candidata`. Para producción, otra cuenta debe aprobarla en G6. Después se lanza el CD a pedido para el entorno, que, sin servicio de Render configurado, publica la imagen con la etiqueta del entorno y termina con un aviso.
 5. En Render se crea un servicio web desde esa imagen (`ghcr.io/<usuario>/mlops-phishing-api:<entorno>`), con una credencial de GitHub Container Registry que pueda leer paquetes, *Health Check Path* en `/salud` y el plan gratuito, que se elige a mano porque Render marca por defecto uno de pago. Los dos servicios del 30-11-2026 están en la región de Virginia. La variable de entorno `LIMITE_SOLICITUDES_POR_MINUTO` es opcional.
 6. El *Deploy Hook* del servicio va al secreto `RENDER_HOOK_<ENTORNO>` y su URL a la variable `RENDER_URL_<ENTORNO>`. Al lanzar otra vez el CD, este ya despliega en Render.
 7. En *Settings → Branches*, `develop` exige el job `pruebas` del CI y `main` exige, además, un pull request con una aprobación.
@@ -146,7 +146,7 @@ Los pasos 1 a 3 y 7 se hacen una sola vez por repositorio, y los pasos 4 a 6, un
 El informe pide registrar la latencia, la tasa de errores, el volumen de solicitudes y los cambios en las URL recibidas. Las tres primeras cifras las mide el propio servicio, y la deriva la calcula `src/deriva.py`.
 
 - **En el servicio.** Un middleware mide cada solicitud, y `/metricas` expone el volumen por ruta, los errores del servidor (5xx) separados de los del cliente (4xx) y la latencia p50, p95 y p99 de las últimas 1000 respuestas exitosas de cada ruta. Las cifras cuentan desde el último arranque, así que en el plan gratuito de Render se reinician cada vez que el servicio despierta. Cada solicitud queda además en el registro del servicio con su ruta, su código y su duración, sin la URL.
-- **En GitHub Actions.** El workflow **Monitoreo** tiene un horario diario a las 17:30 de Lima, que GitHub entrega con mucho retraso en este repositorio (ver «Pendientes conocidos»), y corre también a pedido. Despierta el servicio, le envía una sonda de 30 solicitudes a `/predecir`, lee `/metricas` y compara las cifras con `monitoreo.yaml`. Si el servicio no despierta a tiempo o si la latencia o la tasa de errores superan su umbral, el workflow queda en rojo y GitHub avisa por correo. La sonda marca sus solicitudes con la cabecera `X-Sonda`, y el servicio no las suma al lote de deriva, aunque sí las cuenta en el límite de solicitudes. Si recibe un 429, la sonda espera lo que indica `Retry-After` y reintenta una vez, y los 429 que se repiten cuentan aparte, como un problema de configuración.
+- **En GitHub Actions.** El workflow **Monitoreo** tiene un horario diario a las 17:30 de Lima, que GitHub entrega con mucho retraso en este repositorio (ver «Pendientes conocidos»), y corre también a pedido. Despierta el servicio, le envía una sonda de 30 solicitudes a `/predecir`, consulta `/metricas` y `/deriva`, y guarda los resultados en `monitoreo.json`. Las sondas llevan la cabecera `X-Sonda` y quedan fuera de los conteos de deriva. Si recibe un 429, la sonda espera lo que indica `Retry-After` y reintenta una vez. El workflow marca como fallo los incumplimientos operativos, una alerta concluyente de deriva o la indisponibilidad del monitoreo de deriva.
 - **En el CT.** Cada ejecución del CT corre `python src/deriva.py --lote prueba` como control y deja el PSI de URLLength y NoOfSubDomain en el resumen de la ejecución. Esa deriva compara la partición de prueba con la de entrenamiento, así que confirma que el cálculo funciona, pero no mide el tráfico del servicio.
 
 | Indicador | Umbral | Fuente |
@@ -155,9 +155,17 @@ El informe pide registrar la latencia, la tasa de errores, el volumen de solicit
 | Latencia | p95 de `/predecir` de 250 ms o menos, medido dentro del servicio y sin la red | `/metricas` |
 | Tasa de errores | errores 5xx en 1 % o menos de las solicitudes a `/predecir`, con el mismo tope para las fallas de la sonda | `/metricas` y sonda |
 | Volumen | sin umbral; se informa por ruta | `/metricas` |
-| Deriva | PSI menor que 0,1 estable; desde 0,25, alerta | `src/deriva.py` |
+| Deriva de las entradas | PSI desde 0,1 pide revisión y desde 0,25 genera alerta. Se requieren al menos 100 solicitudes | `/deriva` |
 
-Los umbrales van en `monitoreo.yaml` y no en `params.yaml`, porque un cambio en `params.yaml` dispara el CT. El de latencia sale de una medición de staging en Render del 22-11-2026, que no se hace en este repositorio, con un p95 de 88,3 ms en 200 solicitudes a `/predecir`, medido dentro del servicio. El umbral de 250 ms queda cerca de tres veces el p95 medido. La precisión real del modelo no se monitorea, porque exige URL con etiqueta verificada.
+Los umbrales operativos van en `monitoreo.yaml`. La configuración de la deriva está en `params.yaml` y cada entrenamiento guarda en MLflow la referencia calculada con sus filas de ajuste. El umbral operativo de 250 ms toma como referencia una medición de staging del 22-11-2026. La precisión real del modelo requiere URL con etiquetas verificadas.
+
+### Activar la deriva de las entradas en el servicio
+
+1. Ejecutar `psql "$DERIVA_DATABASE_URL" -v ON_ERROR_STOP=1 -f docker/deriva.sql` en una base PostgreSQL destinada a este monitoreo. El usuario que utiliza la aplicación necesita acceso de lectura, inserción y actualización a `deriva_conteos`.
+2. Configurar `DERIVA_DATABASE_URL` como secreto del servicio de Render y `DERIVA_ENTORNO` como `staging` o `produccion`. Para una prueba local se usa el valor `local`. Usar una versión cuyo entrenamiento ya incluya la referencia de deriva.
+3. Consultar `/deriva`. El servicio combina hasta 24 bloques horarios UTC, incluida la hora actual, para el ambiente, la versión y la huella de referencia activos. Si no hay conexión configurada, devuelve `desactivada`. Si la versión es anterior a este cambio, devuelve `sin_referencia`.
+
+PostgreSQL conserva conteos agregados por intervalo, sin URL ni filas por solicitud. Una ventana con menos de 100 solicitudes informa su tamaño y queda sin dictamen. Si se pierde acceso a PostgreSQL, el servicio sigue clasificando y el monitoreo informa la indisponibilidad mientras persista.
 
 ## Umbral de decisión
 
@@ -184,7 +192,7 @@ Rechazar deja la etiqueta `estado` de la versión en `rechazada` y le quita el a
 
 ## Pendientes conocidos
 
-- En Render, el lote de deriva (`resultados/lote_servicio.csv`) queda en el disco de la instancia, que el plan gratuito borra al reiniciarla, así que la deriva del servicio desplegado todavía no se calcula. `src/deriva.py` funciona con la partición de prueba, que el CT mide como control en cada ejecución, y con un lote local.
+- La deriva del tráfico en Render requiere configurar PostgreSQL y desplegar una versión con la referencia de su entrenamiento. El CT sigue midiendo como control la deriva entre entrenamiento y prueba.
 - Los comentarios del código citan tablas y figuras del borrador previo del informe (Tabla 5, Tabla 9, Figura 7) que no coinciden con la numeración del informe de la Exposición 01. Se alinean cuando exista la numeración del informe final.
 - Las metas de G3 y G4 son las revisadas el 21-11-2026 (perfil equilibrado), porque las del borrador del informe del 10-10-2026 y de la prueba de concepto (0,99 y 2 %) no se pueden cumplir a la vez con las 20 características léxicas. La Exposición 01 entregada no fija ninguna de las dos y toma el recall de 0,9940 solo como referencia por verificar. La tolerancia de G4 (30 %) es provisional y debe bajar con más datos o con características nuevas.
 - GitHub entrega con mucho retraso las ejecuciones programadas de este repositorio. Hasta las 17:46 UTC del 02-12-2026, **Monitoreo** no recibe ninguna, ni con el horario de las 09:00 de Lima ni con el de las 17:30, y un workflow de prueba cada 15 minutos tampoco la recibe en 80 minutos. La primera, la ejecución 46934528350, llega a esa hora, lejos de las 22:30 UTC que fija el horario, y pasa en los dos entornos. Mientras GitHub no cumpla el horario, el monitoreo corre también a pedido.
