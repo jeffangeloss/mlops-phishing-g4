@@ -13,9 +13,12 @@
 #   pedido. Tras desplegar, mueve el alias "produccion" del registro a esa versión y
 #   actualiza la etiqueta "estado" de la versión que entra y de la que sale.
 #
+# Tras desplegar, desplegar_render.py comprueba /predecir, /metricas y /deriva del servicio. Falla si
+# /deriva no mide; el input exigir_deriva (solo a pedido) lo desactiva para versiones sin referencia.
+#
 # Revertir producción consiste en lanzar este workflow con el número de una versión
 # anterior aprobada. Si el servicio de Render del entorno todavía no existe, el workflow
-# publica la imagen y se detiene con un aviso.
+# publica la imagen y se detiene: con un aviso en staging y con error en produccion.
 name: CD
 
 on:
@@ -33,6 +36,11 @@ on:
         description: Versión del modelo (vacío = candidata en staging, preproduccion en producción)
         required: false
         type: string
+      exigir_deriva:
+        description: Exigir que /deriva mida tras desplegar (desactívalo solo para desplegar una versión sin referencia de deriva, como una reversión a la versión 1 o 2)
+        required: false
+        default: true
+        type: boolean
 
 # Un solo despliegue a la vez por entorno.
 concurrency:
@@ -53,6 +61,7 @@ jobs:
     env:
       ENTORNO: ${{ inputs.entorno || 'produccion' }}
       VERSION: ${{ inputs.version }}
+      EXIGIR_DERIVA: ${{ format('{0}', inputs.exigir_deriva) == 'false' && 'false' || 'true' }}   # en push a main no hay input (null): se exige
       REPO_IMAGEN: ghcr.io/${{ github.repository_owner }}/mlops-phishing-api
       MLFLOW_TRACKING_URI: ${{ vars.MLFLOW_TRACKING_URI }}
       MLFLOW_TRACKING_USERNAME: ${{ vars.DAGSHUB_USER }}
@@ -103,8 +112,15 @@ jobs:
       - name: Publicar la imagen en GitHub Container Registry
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push "$IMAGEN"
-          docker push "$REPO_IMAGEN:$ENTORNO"
+          # GHCR falla a veces con EOF (ejecución 46932709228): hasta 3 intentos, 15 s entre ellos.
+          for imagen in "$IMAGEN" "$REPO_IMAGEN:$ENTORNO"; do
+            for intento in 1 2 3; do
+              docker push "$imagen" && break
+              if [[ "$intento" == 3 ]]; then echo "::error::No se pudo publicar $imagen tras 3 intentos."; exit 1; fi
+              echo "::warning::Falló docker push de $imagen (intento $intento de 3); reintento en 15 s."
+              sleep 15
+            done
+          done
 
       - name: Desplegar en Render
         id: desplegar
@@ -117,10 +133,13 @@ jobs:
           if [[ "$ENTORNO" == "produccion" ]]; then export RENDER_HOOK="$HOOK_PRODUCCION" RENDER_URL="$URL_PRODUCCION"
           else export RENDER_HOOK="$HOOK_STAGING" RENDER_URL="$URL_STAGING"; fi
           if [[ -z "$RENDER_HOOK" || -z "$RENDER_URL" ]]; then
-            echo "::warning::La imagen $IMAGEN quedó publicada, pero el servicio de Render de $ENTORNO no está configurado (faltan su deploy hook o su URL)."
+            msg="La imagen $IMAGEN quedó publicada, pero el servicio de Render de $ENTORNO no está configurado (faltan su deploy hook o su URL)."
+            if [[ "$ENTORNO" == "produccion" ]]; then echo "::error::$msg"; exit 1; fi
+            echo "::warning::$msg"
             exit 0
           fi
-          python src/desplegar_render.py --imagen "$IMAGEN" --version "$MODELO_VERSION" --exportado "$MODELO_EXPORTADO"
+          deriva=(); if [[ "$EXIGIR_DERIVA" == "false" ]]; then deriva=(--no-exigir-deriva); fi
+          python src/desplegar_render.py --imagen "$IMAGEN" --version "$MODELO_VERSION" --exportado "$MODELO_EXPORTADO" "${deriva[@]}"
 
       - name: Marcar la versión de producción en el registro
         if: env.ENTORNO == 'produccion' && steps.desplegar.outputs.version != ''
