@@ -72,13 +72,36 @@ estado = {"modelo": None, "version": None, "huella_datos": None, "error": None, 
 registro = logging.getLogger("uvicorn.servicio")
 
 
+def referencia_historica_v4(meta: dict) -> dict | None:
+    """Recupera la referencia reconstruida para la imagen de staging de la versión 4."""
+    if os.environ.get("DERIVA_ENTORNO") != "staging" or str(meta.get("version")) != "4":
+        return None
+    ruta = Path(__file__).parent / "referencias_deriva" / "v4.json"
+    try:
+        historico = json.loads(ruta.read_text(encoding="utf-8"))
+        campos = {"commit": "commit_entrenamiento", "huella_datos_sha256": "huella_datos_sha256",
+                  "run_id": "run_id"}
+        if str(meta["version"]) == historico["version_modelo"] and all(
+            meta.get(campo) == historico[origen] for campo, origen in campos.items()
+        ):
+            return historico["referencia_deriva"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        registro.warning("Referencia reconstruida de la versión 4 no disponible (%s)", type(exc).__name__)
+    return None
+
+
 def cargar_desde_carpeta(carpeta: Path) -> None:
     """Modelo empaquetado en la imagen: lo carga de la carpeta y lee su linaje de version.json."""
     if not (carpeta / "MLmodel").exists():
         estado["error"] = f"No hay un modelo exportado en {carpeta}."
         return
     meta = json.loads((carpeta / "version.json").read_text(encoding="utf-8")) if (carpeta / "version.json").exists() else {}
-    estado["modelo"] = mlflow.sklearn.load_model(str(carpeta))
+    modelo = mlflow.sklearn.load_model(str(carpeta))
+    if not getattr(modelo, "referencia_deriva", None):
+        referencia = referencia_historica_v4(meta)
+        if referencia is not None:
+            modelo.referencia_deriva = referencia
+    estado["modelo"] = modelo
     estado["version"] = meta.get("version")
     estado["huella_datos"] = meta.get("huella_datos_sha256")
     estado["origen"] = "imagen"

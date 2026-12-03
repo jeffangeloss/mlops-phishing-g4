@@ -162,8 +162,10 @@ Los umbrales operativos van en `monitoreo.yaml`. La configuración de la deriva 
 ### Activar la deriva de las entradas en el servicio
 
 1. Ejecutar `psql "$DERIVA_DATABASE_URL" -v ON_ERROR_STOP=1 -f docker/deriva.sql` en una base PostgreSQL destinada a este monitoreo. El usuario que utiliza la aplicación necesita acceso de lectura, inserción y actualización a `deriva_conteos`.
-2. Configurar `DERIVA_DATABASE_URL` como secreto del servicio de Render y `DERIVA_ENTORNO` como `staging` o `produccion`. Para una prueba local se usa el valor `local`. Usar una versión cuyo entrenamiento ya incluya la referencia de deriva.
-3. Consultar `/deriva`. El servicio combina hasta 24 bloques horarios UTC, incluida la hora actual, para el ambiente, la versión y la huella de referencia activos. Si no hay conexión configurada, devuelve `desactivada`. Si la versión es anterior a este cambio, devuelve `sin_referencia`.
+2. Configurar `DERIVA_DATABASE_URL` como secreto del servicio de Render y `DERIVA_ENTORNO` como `staging` o `produccion`. Para una prueba local se usa el valor `local`. En staging se puede indicar la versión 4 en el workflow **CD**. Para producción se requiere un modelo aprobado cuyo entrenamiento incluya la referencia de deriva.
+3. Consultar `/deriva`. El servicio combina hasta 24 bloques horarios UTC, incluida la hora actual, para el ambiente, la versión y la huella de referencia activos. Si no hay conexión configurada, devuelve `desactivada`. Si el modelo carece de una referencia válida, devuelve `sin_referencia`.
+
+La imagen incluye una referencia reconstruida para la versión 4 a partir de las 191 880 filas de ajuste de la [corrida original](https://github.com/jeffangeloss/mlops-phishing-g4/actions/runs/46738670277). El servicio la carga solo en staging y exige que coincidan la versión, el identificador de la corrida, el commit y la huella de los datos.
 
 PostgreSQL conserva conteos agregados por intervalo, sin URL ni filas por solicitud. Una ventana con menos de 100 solicitudes informa su tamaño y queda sin dictamen. Si se pierde acceso a PostgreSQL, el servicio sigue clasificando y el monitoreo informa la indisponibilidad mientras persista.
 
@@ -192,7 +194,7 @@ Rechazar deja la etiqueta `estado` de la versión en `rechazada` y le quita el a
 
 ## Pendientes conocidos
 
-- La deriva del tráfico en Render requiere configurar PostgreSQL y desplegar una versión con la referencia de su entrenamiento. El CT sigue midiendo como control la deriva entre entrenamiento y prueba.
+- La deriva del tráfico en Render requiere PostgreSQL y una referencia de entrenamiento. En staging la versión 4 cuenta con una referencia reconstruida. El CT sigue midiendo como control la deriva entre entrenamiento y prueba.
 - Los comentarios del código citan tablas y figuras del borrador previo del informe (Tabla 5, Tabla 9, Figura 7) que no coinciden con la numeración del informe de la Exposición 01. Se alinean cuando exista la numeración del informe final.
 - Las metas de G3 y G4 son las revisadas el 21-11-2026 (perfil equilibrado), porque las del borrador del informe del 10-10-2026 y de la prueba de concepto (0,99 y 2 %) no se pueden cumplir a la vez con las 20 características léxicas. La Exposición 01 entregada no fija ninguna de las dos y toma el recall de 0,9940 solo como referencia por verificar. La tolerancia de G4 (30 %) es provisional y debe bajar con más datos o con características nuevas.
 - GitHub entrega con mucho retraso las ejecuciones programadas de este repositorio. Hasta las 17:46 UTC del 02-12-2026, **Monitoreo** no recibe ninguna, ni con el horario de las 09:00 de Lima ni con el de las 17:30, y un workflow de prueba cada 15 minutos tampoco la recibe en 80 minutos. La primera, la ejecución 46934528350, llega a esa hora, lejos de las 22:30 UTC que fija el horario, y pasa en los dos entornos. Mientras GitHub no cumpla el horario, el monitoreo corre también a pedido.

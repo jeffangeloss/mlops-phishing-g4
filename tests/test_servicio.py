@@ -5,6 +5,7 @@ El modelo de estas pruebas es un Pipeline pequeño con el extractor real y un cl
 trivial. Con el modelo registrado, el servicio se prueba dentro de la imagen en el
 workflow docker.yml.
 """
+import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -137,6 +138,43 @@ def test_deriva_informa_si_el_modelo_anterior_no_tiene_referencia(monkeypatch, t
         servicio.app.state.deriva = SimpleNamespace()
         con_modelo(modelo_pequeno())
         assert c.get("/deriva").json()["estado"] == "sin_referencia"
+
+
+@pytest.mark.parametrize(
+    "entorno, campo_distinto",
+    [("staging", None), ("staging", "version"), ("staging", "commit"),
+     ("staging", "huella_datos_sha256"), ("staging", "run_id"), ("produccion", None)],
+)
+def test_la_imagen_solo_usa_la_referencia_historica_del_modelo_v4_en_staging(
+    monkeypatch, tmp_path, entorno, campo_distinto
+):
+    import servicio
+
+    ruta = Path(servicio.__file__).parent / "referencias_deriva" / "v4.json"
+    historico = json.loads(ruta.read_text(encoding="utf-8"))
+    meta = {"version": "4", "commit": historico["commit_entrenamiento"],
+            "huella_datos_sha256": historico["huella_datos_sha256"], "run_id": historico["run_id"]}
+    if campo_distinto:
+        meta[campo_distinto] = "otra"
+    (tmp_path / "MLmodel").touch()
+    (tmp_path / "version.json").write_text(json.dumps(meta), encoding="utf-8")
+    modelo = modelo_pequeno()
+    monkeypatch.setenv("DERIVA_ENTORNO", entorno)
+    monkeypatch.setattr(servicio.mlflow.sklearn, "load_model", lambda _: modelo)
+    with cliente_sin_modelo(monkeypatch, tmp_path) as c:
+        observaciones = []
+        servicio.app.state.deriva = SimpleNamespace(
+            registrar=lambda version, referencia, valores: observaciones.append(referencia),
+            informe=lambda version, referencia: {"estado": "muestra_insuficiente", "muestras": len(observaciones)},
+        )
+        assert c.post("/predecir", json={"url": "https://ejemplo.example/"}).status_code == 200
+        informe = c.get("/deriva").json()
+    if entorno == "staging" and not campo_distinto:
+        assert observaciones == [historico["referencia_deriva"]]
+        assert informe == {"estado": "muestra_insuficiente", "muestras": 1}
+    else:
+        assert observaciones == []
+        assert informe["estado"] == "sin_referencia"
 
 
 def test_la_caida_de_postgres_no_rompe_la_inferencia(monkeypatch, tmp_path, caplog):

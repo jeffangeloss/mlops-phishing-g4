@@ -3,7 +3,8 @@
 # Es la prueba de integración del servicio: arranca el contenedor como lo haría el
 # despliegue y comprueba /salud, /predecir con URL reales y /metricas. Corre cuando cambian el
 # Dockerfile, el código o las dependencias del servicio, y también a pedido, eligiendo el
-# alias o la versión del modelo. No publica la imagen; eso lo hará el despliegue (CD).
+# alias del modelo. Las ejecuciones automáticas usan preproduccion, que puede existir sin
+# una candidata. No publica la imagen; eso lo hará el despliegue (CD).
 name: Imagen Docker
 
 on:
@@ -15,6 +16,7 @@ on:
       - src/servicio.py
       - src/deriva.py
       - src/deriva_trafico.py
+      - src/referencias_deriva/**
       - src/metricas_servicio.py
       - src/extractor.py
       - src/modelo.py
@@ -32,6 +34,7 @@ on:
       - src/servicio.py
       - src/deriva.py
       - src/deriva_trafico.py
+      - src/referencias_deriva/**
       - src/metricas_servicio.py
       - src/extractor.py
       - src/modelo.py
@@ -60,7 +63,7 @@ jobs:
       MLFLOW_TRACKING_URI: ${{ vars.MLFLOW_TRACKING_URI }}
       MLFLOW_TRACKING_USERNAME: ${{ vars.DAGSHUB_USER }}
       MLFLOW_TRACKING_PASSWORD: ${{ secrets.DAGSHUB_TOKEN }}
-      ALIAS: ${{ inputs.alias || 'candidata' }}
+      ALIAS: ${{ inputs.alias || 'preproduccion' }}
       IMAGEN: mlops-phishing-api:${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
