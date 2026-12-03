@@ -12,7 +12,7 @@ Reúne lo que registran GitHub Actions y el registro de modelos, sin transcribir
   del rechazo.
 - Del registro de modelos de MLflow (DagsHub): las versiones, su linaje completo
   (comun.linaje_completo), sus compuertas, su entorno y la huella de sus predicciones, que
-  delata las corridas que se reproducen bit a bit.
+  delata las corridas que se reproducen hasta 12 decimales.
 
 Escribe resultados/metricas_pipeline.json y docs/escenario_automatizado.md, que la línea
 base (docs/linea_base.md) usa como columna «después». El informe toma de ahí sus cifras.
@@ -93,8 +93,16 @@ def marcar_despliegues(despliegues: list[dict]) -> list[dict]:
     return marcados
 
 
+def texto_detenidas(rechazadas: list[str], total: int) -> str:
+    """Cuántas versiones detienen G3 a G5 y cuáles son, sin confundir el número de versión con un total."""
+    if not rechazadas:
+        return "ninguna"
+    nombres = ", ".join(rechazadas[:-1]) + " y " + rechazadas[-1] if len(rechazadas) > 1 else rechazadas[0]
+    return f"{len(rechazadas)} de {total} ({'versión' if len(rechazadas) == 1 else 'versiones'} {nombres})"
+
+
 def grupos_reproducidos(versiones: list[dict]) -> list[list[str]]:
-    """Versiones que comparten la huella de sus probabilidades de prueba (idénticas bit a bit)."""
+    """Versiones que comparten la huella de sus probabilidades de prueba (idénticas hasta 12 decimales)."""
     grupos: dict[str, list[str]] = {}
     for v in versiones:
         if v.get("huella_predicciones"):
@@ -211,8 +219,8 @@ def documento(repo: str, por_wf: dict, desp: list[dict], versiones: list[dict], 
         "su curva de umbral y su matriz de confusión | Registro de modelos |",
         "| Corridas repetidas con predicciones idénticas | " + (
             "; ".join(f"versiones {lista(g)}" for g in grupos) or "ninguna") +
-        ", con las probabilidades de prueba idénticas bit a bit | Etiqueta `huella_predicciones` |",
-        f"| Versiones detenidas por las compuertas G3 a G5 | {lista(rechazadas) or 'ninguna'} | Etiqueta "
+        ", con las probabilidades de prueba idénticas hasta 12 decimales | Etiqueta `huella_predicciones` |",
+        f"| Versiones detenidas por las compuertas G3 a G5 | {texto_detenidas(rechazadas, len(versiones))} | Etiqueta "
         "`compuertas_automaticas` |",
         "| Decisiones de G6 | " + ("; ".join(f"ejecución {c['id']} ({c['inicio'][:10]}): {(c['motivo'] or c['resultado']).rstrip('.')}"
                                             for c in por_wf["aprobacion.yml"]) or "ninguna")

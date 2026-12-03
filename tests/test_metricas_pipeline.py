@@ -103,3 +103,10 @@ def test_el_informe_cuenta_los_despliegues_sin_verificar_en_singular_y_plural():
     assert "Queda fuera 1 despliegue sin verificación de la imagen |" in texto(True, False)
     assert "Quedan fuera 2 despliegues sin verificación de la imagen |" in texto(False, True, False)
     assert "| `v8` | no |" in texto(True, False)
+
+
+def test_versiones_detenidas_dice_cuantas_y_cuales():
+    from metricas_pipeline import texto_detenidas
+    assert texto_detenidas([], 4) == "ninguna"
+    assert texto_detenidas(["5"], 5) == "1 de 5 (versión 5)"
+    assert texto_detenidas(["5", "6"], 6) == "2 de 6 (versiones 5 y 6)"

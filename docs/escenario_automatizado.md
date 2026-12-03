@@ -1,30 +1,30 @@
 # Escenario automatizado: cifras de los registros
 
-Generado por `src/metricas_pipeline.py` el 2026-12-02T17:32:18+00:00 con los registros de GitHub Actions del repositorio `jeffangeloss/mlops-phishing-g4` y con el registro de modelos de DagsHub. No se edita a mano; para actualizarlo, se vuelve a correr el script. Es la columna «después» de `docs/linea_base.md`.
+Generado por `src/metricas_pipeline.py` el 2026-12-03T03:33:28+00:00 con los registros de GitHub Actions del repositorio `jeffangeloss/mlops-phishing-g4` y con el registro de modelos de DagsHub. No se edita a mano; para actualizarlo, se vuelve a correr el script. Es la columna «después» de `docs/linea_base.md`.
 
 ## Resumen por indicador
 
 | Indicador | Valor | Fuente |
 |---|---|---|
-| Tiempo de entrenamiento y evaluación | Mediana de 2,78 min (2,35 a 5,57) en 5 ejecuciones exitosas del CT, desde que arranca hasta que la versión queda registrada con sus compuertas. Dentro de ese tiempo, el pipeline (datos, entrenamiento, evaluación y registro) toma una mediana de 58,5 s | Ejecuciones del workflow CT y métrica `duracion_corrida_s` de cada versión |
-| Tiempo de despliegue | Mediana de 3,32 min (3,03 a 3,8) en 9 despliegues verificados, desde el pedido hasta que el servicio sirve la imagen nueva. Render tarda una mediana de 43,2 s desde el deploy hook | Ejecuciones del workflow CD |
+| Tiempo de entrenamiento y evaluación | Mediana de 2,82 min (2,35 a 5,57) en 6 ejecuciones exitosas del CT, desde que arranca hasta que la versión queda registrada con sus compuertas. Dentro de ese tiempo, el pipeline (datos, entrenamiento, evaluación y registro) toma una mediana de 59,9 s | Ejecuciones del workflow CT y métrica `duracion_corrida_s` de cada versión |
+| Tiempo de despliegue | Mediana de 3,31 min (2,95 a 3,8) en 10 despliegues verificados, desde el pedido hasta que el servicio sirve la imagen nueva. Render tarda una mediana de 42,0 s desde el deploy hook | Ejecuciones del workflow CD |
 | Tiempo de reversión a la versión anterior | 3,08 min en produccion, de la versión 2 a la 1 (ejecución 46546044063) | Ejecuciones del workflow CD |
-| Versiones con linaje completo (datos, código, parámetros, entorno y ficha) | 5 de 5 | Registro de modelos (`comun.linaje_completo`) |
-| Modelo guardado y versionado | 5 versiones en el registro, cada una con su modelo, su ficha, su curva de umbral y su matriz de confusión | Registro de modelos |
-| Corridas repetidas con predicciones idénticas | versiones 1, 2, 3 y 4, con las probabilidades de prueba idénticas bit a bit | Etiqueta `huella_predicciones` |
-| Versiones detenidas por las compuertas G3 a G5 | 5 | Etiqueta `compuertas_automaticas` |
+| Versiones con linaje completo (datos, código, parámetros, entorno y ficha) | 6 de 6 | Registro de modelos (`comun.linaje_completo`) |
+| Modelo guardado y versionado | 6 versiones en el registro, cada una con su modelo, su ficha, su curva de umbral y su matriz de confusión | Registro de modelos |
+| Corridas repetidas con predicciones idénticas | versiones 1, 2, 3 y 4; versiones 5 y 6, con las probabilidades de prueba idénticas hasta 12 decimales | Etiqueta `huella_predicciones` |
+| Versiones detenidas por las compuertas G3 a G5 | 2 de 6 (versiones 5 y 6) | Etiqueta `compuertas_automaticas` |
 | Decisiones de G6 | ejecución 46740125085 (2026-12-01): G6 exige una persona distinta de quien entrenó (jeffangeloss); ejecución 46528348842 (2026-11-30): Versión 2 aprobada por FernandoAsto04 y promovida a 'preproduccion' (antes: v1); ejecución 46526603322 (2026-11-30): Versión 1 aprobada por FernandoAsto04 y promovida a 'preproduccion' (antes: v1); ejecución 46504994437 (2026-11-30): Versión 1 aprobada por FernandoAsto04 y promovida a 'preproduccion' | Ejecuciones del workflow Aprobación G6 |
 
 ## Ejecuciones de GitHub Actions
 
 | Workflow | Ejecuciones | Exitosas | Fallidas | Automáticas | A pedido | Mediana (min) |
 |---|---|---|---|---|---|---|
-| CI | 42 | 42 | 0 | 41 | 1 | 1,02 |
-| CT | 5 | 5 | 0 | 3 | 2 | 2,78 |
-| CD | 11 | 9 | 1 | 1 | 10 | 3,32 |
-| Imagen Docker | 13 | 13 | 0 | 13 | 0 | 2,3 |
+| CI | 51 | 51 | 0 | 49 | 2 | 1,02 |
+| CT | 6 | 6 | 0 | 4 | 2 | 2,82 |
+| CD | 12 | 10 | 1 | 1 | 11 | 3,31 |
+| Imagen Docker | 17 | 15 | 2 | 17 | 0 | 2,3 |
 | Aprobación G6 | 4 | 3 | 1 | 0 | 4 | 1,13 |
-| Monitoreo | 6 | 6 | 0 | 0 | 6 | 0,33 |
+| Monitoreo | 7 | 7 | 0 | 1 | 6 | 0,35 |
 
 ## Despliegues en Render
 
@@ -39,6 +39,7 @@ Generado por `src/metricas_pipeline.py` el 2026-12-02T17:32:18+00:00 con los reg
 | 2026-12-01T09:24:55Z | produccion | 1 | redespliegue | `v1-fc9cd08` | sí | 3,3 | 57,3 | [46616204959](https://github.com/jeffangeloss/mlops-phishing-g4/actions/runs/46616204959) |
 | 2026-12-02T16:51:39Z | produccion | 1 | redespliegue | `v1-b0fe077` | sí | 3,8 | 62,4 | [46929310788](https://github.com/jeffangeloss/mlops-phishing-g4/actions/runs/46929310788) |
 | 2026-12-02T17:21:18Z | staging | 4 | promoción | `v4-b0fe077` | sí | 3,37 | 60,6 | [46932976381](https://github.com/jeffangeloss/mlops-phishing-g4/actions/runs/46932976381) |
+| 2026-12-03T03:06:13Z | staging | 4 | redespliegue | `v4-98f9f47` | sí | 2,95 | 40,4 | [47025021748](https://github.com/jeffangeloss/mlops-phishing-g4/actions/runs/47025021748) |
 
 ## Versiones del registro de modelos
 
@@ -49,3 +50,4 @@ Generado por `src/metricas_pipeline.py` el 2026-12-02T17:32:18+00:00 con los reg
 | 3 | ci | `fc9cd08` | `92c4add3` | Linux 3.11.18 | `064edd4c78` | 0,9805 | 0,36 | pasa | pendiente | completo | 43,0 |
 | 4 | ci | `054bf28` | `92c4add3` | Linux 3.11.18 | `064edd4c78` | 0,9805 | 0,36 | pasa | pendiente | completo | 112,5 |
 | 5 | ci | `b0fe077` | `92c4add3` | Linux 3.11.18 | `f16c4d99dc` | 0,9804 | 0,37 | no pasa | pendiente | completo | 58,5 |
+| 6 | ci | `d71637d` | `92c4add3` | Linux 3.11.18 | `f16c4d99dc` | 0,9804 | 0,37 | no pasa | pendiente | completo | 61,6 |
