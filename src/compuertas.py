@@ -1,7 +1,9 @@
 """Etapa 3 del pipeline: compuertas de calidad G3, G4 y G5 y aprobación humana G6.
 
 Sigue la Figura 7 del informe:
-  G3  recall de phishing en la prueba original >= compuertas.recall_phishing_min (params.yaml).
+  G3  en la prueba original, recall, precisión y F1 de phishing y tasa de falsos positivos de la
+      matriz de confusión cumplen sus metas de compuertas (recall_phishing_min,
+      precision_phishing_min, f1_phishing_min, tasa_fp_prueba_max en params.yaml; ver criterios.py).
   G4  tasa de URL legítimas bloqueadas en el conjunto fuera de distribución
       <= compuertas.legitimas_bloqueadas_max (params.yaml).
       Solo si existe data/fuera_distribucion.csv (columnas URL y label); si no existe se marca
@@ -9,13 +11,23 @@ Sigue la Figura 7 del informe:
   G5  la candidata no tiene menos recall de phishing que la versión vigente
       (la que lleva el alias "preproduccion"), medidas ambas en la misma prueba.
   G6  aprobación explícita de una persona distinta de quien entrenó. Solo después
-      de G6 la versión pasa a "preproduccion", que es la que carga el servicio.
+      de G6 la versión pasa a "preproduccion", que es la que carga el servicio. Antes de mover
+      el alias, G6 vuelve a evaluar los criterios de G3 con las métricas del run: una versión
+      aprobada con reglas viejas no se promueve sin cumplir las nuevas.
 
 Cada decisión, de aprobación o de rechazo, queda como etiqueta de la versión en
 el registro de modelos, con su motivo.
 
+La versión recién entrenada recibe el alias "candidata" después de superar G3 a G5.
+Una versión rechazada (G3 a G5 o G6) pierde el alias "candidata", para que el CD de staging
+no la despliegue sin aprobación. El rechazo automático (G3 a G5) se reconsidera al evaluar de
+nuevo: si pasa, vuelve a "candidata" sin alias. El rechazo de G6 es firme: evaluar actualiza
+las etiquetas de G3 a G5 y compuertas_automaticas, pero no toca estado ni motivo_rechazo, y hay
+que entrenar una versión nueva.
+
 Uso:
-  python src/compuertas.py evaluar [--version N]        (G3, G4, G5; la usa DVC)
+  python src/compuertas.py evaluar --desde-entrenamiento  (G3 a G5; la usa DVC)
+  python src/compuertas.py evaluar [--version N]          (versión explícita o alias candidata)
   python src/compuertas.py aprobar --version N --aprobador "Nombre Apellido"   (G6)
   python src/compuertas.py rechazar --version N --aprobador "Nombre" --motivo "texto"
   python src/compuertas.py estado                        (lista versiones y decisiones)
@@ -25,14 +37,16 @@ import json
 from datetime import datetime, timezone
 
 import pandas as pd
-from comun import (ALIAS_CANDIDATA, ALIAS_PREPRODUCCION, RAIZ, cargar_contrato, cargar_params,
-                   configurar_mlflow, escribir_json, leer_datos, linaje_completo,
-                   metricas_phishing, particionar, salir_con_error, version_con_alias)
+from comun import (ALIAS_CANDIDATA, ALIAS_PREPRODUCCION, ALIAS_PRODUCCION, RAIZ, cargar_contrato,
+                   cargar_params, configurar_mlflow, escribir_json, estados_al_aprobar, leer_datos,
+                   linaje_completo, metricas_phishing, particionar, salir_con_error, version_con_alias)
+from criterios import APROBADA, FALLA, evaluar_criterios
 
 import mlflow.sklearn  # después de comun, que configura variables de entorno de MLflow
 
 SALIDA = RAIZ / "resultados" / "compuertas.json"
-APROBADA, FALLA, NO_EVALUADA, NO_APLICA = "aprobada", "rechazada", "no_evaluada", "no_aplica"
+RESULTADO_ENTRENAMIENTO = RAIZ / "resultados" / "entrenamiento.json"
+NO_EVALUADA, NO_APLICA = "no_evaluada", "no_aplica"   # APROBADA y FALLA vienen de criterios.py
 
 
 def ahora() -> str:
@@ -41,12 +55,10 @@ def ahora() -> str:
 
 # ---------------------------------------------------------------- G3
 def compuerta_g3(cliente, mv, params) -> dict:
-    run = cliente.get_run(mv.run_id)
-    recall = run.data.metrics["recall_phishing"]
-    piso = params["compuertas"]["recall_phishing_min"]
-    return {"decision": APROBADA if recall >= piso else FALLA,
-            "valor": round(recall, 6), "umbral": piso,
-            "motivo": f"recall de phishing {recall:.4f} {'>=' if recall >= piso else '<'} {piso}"}
+    cfg = params["compuertas"]
+    r = evaluar_criterios(cliente.get_run(mv.run_id).data.metrics, cfg)
+    return {"decision": r["decision"], "valor": r["criterios"][0]["valor"],   # el recall
+            "umbral": cfg["recall_phishing_min"], "motivo": r["motivo"], "criterios": r["criterios"]}
 
 
 # ---------------------------------------------------------------- G4
@@ -98,6 +110,43 @@ def compuerta_g5(cliente, nombre, mv, modelo, params) -> dict:
             "motivo": f"candidata v{mv.version} {r_cand:.4f} frente a vigente v{vigente.version} {r_vig:.4f}"}
 
 
+# ---------------------------------------------------------------- estado tras evaluar
+def cambios_tras_evaluar(rechazos: list[str], estado_actual: str | None, g6_decision: str | None) -> dict:
+    """Cambios en las etiquetas y el alias de una versión después de evaluar G3 a G5.
+
+    "estado": nuevo valor, o None si no se toca. "motivo_rechazo": texto nuevo, None si no se
+    toca o False si se borra. "quitar_candidata": si hay que quitarle el alias "candidata".
+    Un rechazo de G6 es firme y no se reconsidera; el automático sí.
+    """
+    if g6_decision == FALLA:
+        return {"estado": None, "motivo_rechazo": None, "quitar_candidata": True}
+    if rechazos:
+        return {"estado": FALLA, "motivo_rechazo": " | ".join(rechazos), "quitar_candidata": True}
+    if estado_actual == FALLA:
+        return {"estado": "candidata", "motivo_rechazo": False, "quitar_candidata": False}
+    return {"estado": None, "motivo_rechazo": None, "quitar_candidata": False}
+
+
+def quitar_alias_candidata(cliente, nombre, mv) -> bool:
+    """Quita el alias "candidata" solo si apunta a esta versión; dice si lo quitó."""
+    actual = version_con_alias(cliente, nombre, ALIAS_CANDIDATA)
+    if actual is None or str(actual.version) != str(mv.version):
+        return False
+    cliente.delete_registered_model_alias(nombre, ALIAS_CANDIDATA)
+    return True
+
+
+def aplicar_cambios_tras_evaluar(cliente, nombre, mv, cambios) -> bool:
+    """Aplica en el registro lo que decidió cambios_tras_evaluar; dice si quitó el alias."""
+    if cambios["estado"] is not None:
+        cliente.set_model_version_tag(nombre, mv.version, "estado", cambios["estado"])
+    if cambios["motivo_rechazo"] is False:
+        cliente.delete_model_version_tag(nombre, mv.version, "motivo_rechazo")
+    elif cambios["motivo_rechazo"] is not None:
+        cliente.set_model_version_tag(nombre, mv.version, "motivo_rechazo", cambios["motivo_rechazo"])
+    return cambios["quitar_candidata"] and quitar_alias_candidata(cliente, nombre, mv)
+
+
 # ---------------------------------------------------------------- comandos
 def obtener_version(cliente, nombre, version):
     """Versión del registro, o un error legible si ese número no existe."""
@@ -109,13 +158,23 @@ def obtener_version(cliente, nombre, version):
 
 
 def evaluar(args, params, cliente, nombre):
-    version = args.version
-    if version is None:
+    if args.version is not None:
+        mv = obtener_version(cliente, nombre, args.version)
+    elif getattr(args, "desde_entrenamiento", False):
+        try:
+            resultado_entrenamiento = json.loads(RESULTADO_ENTRENAMIENTO.read_text(encoding="utf-8"))
+            version = resultado_entrenamiento["version"]
+            run_id = resultado_entrenamiento["run_id"]
+        except (OSError, ValueError, KeyError, TypeError):
+            salir_con_error("No se pudo identificar la corrida en resultados/entrenamiento.json.")
+        mv = obtener_version(cliente, nombre, version)
+        if mv.run_id != run_id:
+            salir_con_error(f"La versión {mv.version} no corresponde a la corrida de entrenamiento.")
+    else:
         mv = version_con_alias(cliente, nombre, ALIAS_CANDIDATA)
         if mv is None:
-            salir_con_error("No hay versión con alias 'candidata'. Ejecuta antes src/entrenar.py.")
-    else:
-        mv = obtener_version(cliente, nombre, version)
+            salir_con_error("No hay versión con alias 'candidata'. Para evaluar una corrida nueva, "
+                            "usa evaluar --desde-entrenamiento.")
     modelo = mlflow.sklearn.load_model(f"models:/{nombre}/{mv.version}")
 
     g3 = compuerta_g3(cliente, mv, params)
@@ -137,24 +196,29 @@ def evaluar(args, params, cliente, nombre):
         cliente.set_model_version_tag(nombre, mv.version, f"{g}_motivo", r["motivo"])
     cliente.set_model_version_tag(nombre, mv.version, "compuertas_automaticas", decision)
     cliente.set_model_version_tag(nombre, mv.version, "compuertas_fecha_utc", ahora())
-    if rechazos:
-        cliente.set_model_version_tag(nombre, mv.version, "estado", "rechazada")
-        cliente.set_model_version_tag(nombre, mv.version, "motivo_rechazo", " | ".join(rechazos))
-    elif mv.tags.get("estado") == "rechazada":
-        # Una versión rechazada que se vuelve a evaluar y pasa regresa a candidata.
-        cliente.set_model_version_tag(nombre, mv.version, "estado", "candidata")
-        cliente.delete_model_version_tag(nombre, mv.version, "motivo_rechazo")
+    cambios = cambios_tras_evaluar(rechazos, mv.tags.get("estado"), mv.tags.get("g6_decision"))
+    alias_quitado = aplicar_cambios_tras_evaluar(cliente, nombre, mv, cambios)
     completo, faltan = linaje_completo(cliente, nombre, mv.version)
     cliente.set_model_version_tag(nombre, mv.version, "linaje_completo", str(completo).lower())
 
     resultado = {"version": mv.version, "G3": g3, "G4": g4, "G5": g5, "decision": decision,
                  "motivos_rechazo": rechazos, "linaje_completo": completo, "linaje_faltante": faltan}
     escribir_json(SALIDA, resultado)
+    if decision == "pendiente_G6" and mv.tags.get("estado") == "pendiente_evaluacion" and not mv.tags.get("g6_decision"):
+        anterior = version_con_alias(cliente, nombre, ALIAS_CANDIDATA)
+        if anterior is None or int(anterior.version) < int(mv.version):
+            cliente.set_registered_model_alias(nombre, ALIAS_CANDIDATA, mv.version)
+        cliente.set_model_version_tag(nombre, mv.version, "estado", "candidata")
     for g in ("G3", "G4", "G5"):
         print(f"  [{resultado[g]['decision']:>11}] {g}: {resultado[g]['motivo']}")
     print(f"[compuertas] Versión {mv.version}: {decision}. Linaje completo: {completo}"
           + (f" (falta: {', '.join(faltan)})" if faltan else ""))
-    if decision == "pendiente_G6":
+    if mv.tags.get("g6_decision") == FALLA:
+        print(f"  El rechazo de G6 se mantiene: evaluar no lo revierte (motivo: "
+              f"{mv.tags.get('motivo_rechazo', 'sin motivo')}). Hay que entrenar una versión nueva.")
+    if alias_quitado:
+        print(f"  Se quitó el alias '{ALIAS_CANDIDATA}' de la versión {mv.version}: no se despliega en staging.")
+    if decision == "pendiente_G6" and mv.tags.get("g6_decision") != FALLA:
         print(f"  Siguiente paso (G6, otra persona): python src/compuertas.py aprobar "
               f"--version {mv.version} --aprobador \"Nombre Apellido\"")
 
@@ -181,25 +245,35 @@ def aprobar(args, params, cliente, nombre):
     if mv.tags.get("compuertas_automaticas") != "pendiente_G6":
         salir_con_error(f"La versión {mv.version} no pasó G3 a G5 "
                         f"(estado: {mv.tags.get('compuertas_automaticas', 'sin evaluar')}).")
+    if mv.tags.get("estado") == "rechazada" and mv.tags.get("g6_decision") == FALLA:
+        salir_con_error(f"La versión {mv.version} fue rechazada en G6 ({mv.tags.get('motivo_rechazo', 'sin motivo')}). "
+                        "Ese rechazo no se revierte: hay que entrenar una versión nueva.")
     if mv.tags.get("estado") == "rechazada":
         # Un rechazo registrado no se borra con una aprobación: primero se vuelve a evaluar.
         salir_con_error(f"La versión {mv.version} está rechazada ({mv.tags.get('motivo_rechazo', 'sin motivo')}). "
                         f"Para reconsiderarla, evalúenla de nuevo con: "
                         f"python src/compuertas.py evaluar --version {mv.version}")
-    tags_run = cliente.get_run(mv.run_id).data.tags
+    run = cliente.get_run(mv.run_id)
+    tags_run = run.data.tags
     motivo = motivo_no_aprobable(tags_run.get("entrenado_por", ""), tags_run.get("origen", ""),
                                  args.aprobador, args.exigir_ci)
     if motivo:
         salir_con_error(motivo)
+    # Una versión evaluada con reglas viejas no se promueve sin cumplir las vigentes.
+    criterios = evaluar_criterios(run.data.metrics, params["compuertas"])
+    if criterios["decision"] != APROBADA:
+        salir_con_error(f"La versión {mv.version} no cumple los criterios vigentes de G3: {criterios['motivo']}. "
+                        "No se promueve; hay que entrenar una versión nueva.")
     anterior = version_con_alias(cliente, nombre, ALIAS_PREPRODUCCION)
     cliente.set_model_version_tag(nombre, mv.version, "g6_decision", APROBADA)
     cliente.set_model_version_tag(nombre, mv.version, "g6_aprobado_por", args.aprobador)
     cliente.set_model_version_tag(nombre, mv.version, "g6_fecha_utc", ahora())
     if args.evidencia:
         cliente.set_model_version_tag(nombre, mv.version, "g6_evidencia", args.evidencia)
-    cliente.set_model_version_tag(nombre, mv.version, "estado", "preproduccion")
-    if anterior is not None and anterior.version != mv.version:
-        cliente.set_model_version_tag(nombre, anterior.version, "estado", "archivada")
+    produccion = version_con_alias(cliente, nombre, ALIAS_PRODUCCION)
+    for v, e in estados_al_aprobar(mv.version, getattr(anterior, "version", None),
+                                   getattr(produccion, "version", None)).items():
+        cliente.set_model_version_tag(nombre, v, "estado", e)
     # Mover el alias es la promoción. Para revertir, se aprueba de nuevo una versión anterior.
     cliente.set_registered_model_alias(nombre, ALIAS_PREPRODUCCION, mv.version)
     print(f"[G6] Versión {mv.version} aprobada por {args.aprobador} y promovida a '{ALIAS_PREPRODUCCION}'"
@@ -219,11 +293,13 @@ def rechazar(args, params, cliente, nombre):
     if args.evidencia:
         cliente.set_model_version_tag(nombre, mv.version, "g6_evidencia", args.evidencia)
     print(f"[G6] Versión {mv.version} rechazada por {args.aprobador}: {args.motivo}")
+    if quitar_alias_candidata(cliente, nombre, mv):
+        print(f"  Se quitó el alias '{ALIAS_CANDIDATA}' de la versión {mv.version}: no se despliega en staging.")
 
 
 def estado(args, params, cliente, nombre):
     alias = {}
-    for a in (ALIAS_CANDIDATA, ALIAS_PREPRODUCCION):
+    for a in (ALIAS_CANDIDATA, ALIAS_PREPRODUCCION, ALIAS_PRODUCCION):
         v = version_con_alias(cliente, nombre, a)
         if v is not None:
             alias.setdefault(v.version, []).append(a)
@@ -241,7 +317,11 @@ def estado(args, params, cliente, nombre):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="comando")
-    p = sub.add_parser("evaluar"); p.add_argument("--version")
+    p = sub.add_parser("evaluar")
+    origen = p.add_mutually_exclusive_group()
+    origen.add_argument("--version")
+    origen.add_argument("--desde-entrenamiento", action="store_true",
+                        help="evalúa la versión indicada en resultados/entrenamiento.json")
     p = sub.add_parser("aprobar"); p.add_argument("--version", required=True)
     p.add_argument("--aprobador", required=True)
     p.add_argument("--exigir-ci", action="store_true",

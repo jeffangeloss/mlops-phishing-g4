@@ -42,7 +42,7 @@ def ejecutar_corrida(env: dict, dvc: str | None) -> None:
         comandos = [[dvc, "repro", "--force"]]
     else:
         comandos = [[sys.executable, "src/datos.py"], [sys.executable, "src/entrenar.py"],
-                    [sys.executable, "src/compuertas.py", "evaluar"]]
+                    [sys.executable, "src/compuertas.py", "evaluar", "--desde-entrenamiento"]]
     for c in comandos:
         print("$", " ".join(Path(c[0]).name if i == 0 else x for i, x in enumerate(c)), flush=True)
         subprocess.run(c, cwd=RAIZ, env=env, check=True)

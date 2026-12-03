@@ -1,4 +1,4 @@
-"""Etapa 2 del pipeline: entrenamiento, seguimiento en MLflow y registro como candidata.
+"""Etapa 2 del pipeline: entrenamiento, seguimiento en MLflow y registro para evaluación.
 
 Qué hace
   1. Comprueba que los datos sean los mismos que aprobó G1 (misma huella SHA-256).
@@ -10,7 +10,7 @@ Qué hace
      CatBoostClassifier(verbose=0, random_state=42). El servicio usa el mismo Pipeline.
   4. Registra en MLflow parámetros, métricas con phishing como clase positiva,
      matriz de confusión, huella de datos, commit, entorno, ficha de modelo y modelo.
-  5. Crea una nueva versión en el registro de modelos con el alias "candidata".
+  5. Crea una versión pendiente de evaluación. Las compuertas asignan el alias "candidata".
 
 Uso:  python src/entrenar.py
 """
@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 
 # comun va primero porque configura variables de entorno que MLflow lee al importarse.
-from comun import (ALIAS_CANDIDATA, RAIZ, cargar_contrato, cargar_params, caracteristicas, commit_git,
+from comun import (RAIZ, cargar_contrato, cargar_params, caracteristicas, commit_git,
                    configurar_mlflow, datos_entrenamiento, entorno, escribir_json, huella_datos,
                    metricas_phishing, origen_ejecucion, prob_phishing, responsable,
                    salir_con_error)
@@ -39,6 +39,7 @@ from sklearn.pipeline import Pipeline  # noqa: E402
 
 from sklearn.model_selection import train_test_split  # noqa: E402
 
+from deriva import crear_referencia  # noqa: E402
 from extractor import ExtractorURL  # noqa: E402
 from modelo import ModeloConUmbral, curva_de_umbrales, elegir_umbral_segun  # noqa: E402
 
@@ -130,7 +131,7 @@ def main():
         salir_con_error("Los datos cambiaron desde que G1 los aprobó. Vuelve a ejecutar src/datos.py.")
 
     # 2. Datos y partición. En la versión 2, las URL legítimas con ruta van solo al entrenamiento.
-    X_ent, X_prueba, y_ent, y_prueba = datos_entrenamiento(params)
+    X_ent, X_prueba, y_ent, y_prueba, repetidas = datos_entrenamiento(params, con_info=True)
     filas_extra = int(g1.get("filas_legitimas_con_ruta", 0))
 
     commit, cambios = commit_git()
@@ -163,6 +164,7 @@ def main():
         curva = curva_de_umbrales(p_val, y_val.to_numpy() == pos, legitimas_val, candidatos)
         eleccion = elegir_umbral_segun(curva, cfg_u, params["compuertas"]["recall_phishing_min"])
         modelo = ModeloConUmbral.desde_ajustado(pipe, eleccion["umbral"], pos)
+        modelo.referencia_deriva = crear_referencia(pipe.named_steps["extractor"].transform(X_fit), params["deriva"])
 
         # 6. Evaluación en la prueba original, phishing como positiva, con el umbral elegido.
         y_pred = modelo.predict(X_prueba)
@@ -179,6 +181,8 @@ def main():
             "estratificada": params["particion"]["estratificada"],
             "version_dataset": params["datos"].get("version", 1),
             "filas_legitimas_con_ruta": filas_extra,
+            "filas_quitadas_por_prueba": repetidas["filas_quitadas_por_prueba"],
+            "filas_repetidas_en_entrenamiento": repetidas["filas_repetidas_en_entrenamiento"],
             "filas_entrenamiento": len(X_fit),
             "filas_validacion": len(X_val),
             "umbral_decision": eleccion["umbral"],
@@ -212,6 +216,7 @@ def main():
                                     [metricas["fp_legitima_bloqueada"], metricas["vn_legitima_aceptada"]]]},
                         "matriz_confusion.json")
         mlflow.log_text(curva.to_csv(index=False), "curva_umbral.csv")
+        mlflow.log_dict(modelo.referencia_deriva, "referencia_deriva.json")
         mlflow.log_artifact(str(RAIZ / "requirements.txt"))
         mlflow.log_artifact(str(huella_json))
         with tempfile.TemporaryDirectory() as tmp:
@@ -236,10 +241,9 @@ def main():
         version = str(info.registered_model_version)
         cliente.set_model_version_tag(nombre, version, "huella_datos_sha256", huella)
         cliente.set_model_version_tag(nombre, version, "commit", commit or "sin_git")
-        cliente.set_model_version_tag(nombre, version, "estado", "candidata")
+        cliente.set_model_version_tag(nombre, version, "estado", "pendiente_evaluacion")
         cliente.set_model_version_tag(nombre, version, "umbral_decision", str(eleccion["umbral"]))
         cliente.set_model_version_tag(nombre, version, "origen", origen_ejecucion()["origen"])
-        cliente.set_registered_model_alias(nombre, ALIAS_CANDIDATA, version)
 
         duracion = time.perf_counter() - t_inicio
         mlflow.log_metric("duracion_corrida_s", duracion)
@@ -247,8 +251,10 @@ def main():
     resumen = {"run_id": run.info.run_id, "version": version, "duracion_corrida_s": round(duracion, 2),
                **{k: round(v, 6) if isinstance(v, float) else v for k, v in metricas.items()}}
     escribir_json(SALIDA, resumen)
-    print(f"[entrenar] Versión {version} registrada como '{ALIAS_CANDIDATA}'. "
+    print(f"[entrenar] Versión {version} registrada, pendiente de evaluación. "
           f"Recall de phishing {metricas['recall_phishing']:.4f}. Duración {duracion:.1f} s.")
+    print(f"[entrenar] URL repetidas: {repetidas['filas_quitadas_por_prueba']} filas de entrenamiento quitadas "
+          f"por estar en la prueba y {repetidas['filas_repetidas_en_entrenamiento']} copias repetidas.")
     if commit is None:
         print("[entrenar] Aviso: la carpeta no es un repositorio Git; el linaje queda sin commit.")
     elif cambios:

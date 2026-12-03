@@ -6,15 +6,19 @@
 # el mismo artefacto").
 #
 # Dos entornos, cada uno con su propio servicio de Render:
-# - staging: recibe la versión "candidata" (o la que se indique), para probarla antes de
+# - staging: recibe la versión "candidata" (o la que se indique si supera G3 a G5), para probarla antes de
 #   aprobarla en G6. Se lanza a pedido desde Actions.
 # - produccion: recibe solo una versión aprobada en G6 (alias "preproduccion" o la que se
 #   indique, que también debe estar aprobada). Corre al fusionar una release en main y a
-#   pedido. Tras desplegar, mueve el alias "produccion" del registro a esa versión.
+#   pedido. Tras desplegar, mueve el alias "produccion" del registro a esa versión y
+#   actualiza la etiqueta "estado" de la versión que entra y de la que sale.
+#
+# Tras desplegar, desplegar_render.py comprueba /predecir, /metricas y /deriva del servicio. Falla si
+# /deriva no mide; el input exigir_deriva (solo a pedido) lo desactiva para versiones sin referencia.
 #
 # Revertir producción consiste en lanzar este workflow con el número de una versión
 # anterior aprobada. Si el servicio de Render del entorno todavía no existe, el workflow
-# publica la imagen y se detiene con un aviso.
+# publica la imagen y se detiene: con un aviso en staging y con error en produccion.
 name: CD
 
 on:
@@ -32,6 +36,11 @@ on:
         description: Versión del modelo (vacío = candidata en staging, preproduccion en producción)
         required: false
         type: string
+      exigir_deriva:
+        description: Exigir que /deriva mida tras desplegar (desactívalo solo para desplegar una versión sin referencia de deriva, como una reversión a la versión 1 o 2)
+        required: false
+        default: true
+        type: boolean
 
 # Un solo despliegue a la vez por entorno.
 concurrency:
@@ -52,6 +61,7 @@ jobs:
     env:
       ENTORNO: ${{ inputs.entorno || 'produccion' }}
       VERSION: ${{ inputs.version }}
+      EXIGIR_DERIVA: ${{ format('{0}', inputs.exigir_deriva) == 'false' && 'false' || 'true' }}   # en push a main no hay input (null): se exige
       REPO_IMAGEN: ghcr.io/${{ github.repository_owner }}/mlops-phishing-api
       MLFLOW_TRACKING_URI: ${{ vars.MLFLOW_TRACKING_URI }}
       MLFLOW_TRACKING_USERNAME: ${{ vars.DAGSHUB_USER }}
@@ -81,7 +91,7 @@ jobs:
             python src/exportar_modelo.py "${sel[@]}" --destino modelo --exigir-aprobacion
           else
             if [[ -n "$VERSION" ]]; then sel=(--version "$VERSION"); else sel=(--alias candidata); fi
-            python src/exportar_modelo.py "${sel[@]}" --destino modelo
+            python src/exportar_modelo.py "${sel[@]}" --destino modelo --exigir-compuertas
           fi
           v=$(python -c "import json; print(json.load(open('modelo/version.json'))['version'])")
           e=$(python -c "import json; print(json.load(open('modelo/version.json'))['exportado_utc'])")
@@ -102,8 +112,15 @@ jobs:
       - name: Publicar la imagen en GitHub Container Registry
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push "$IMAGEN"
-          docker push "$REPO_IMAGEN:$ENTORNO"
+          # GHCR falla a veces con EOF (ejecución 46932709228): hasta 3 intentos, 15 s entre ellos.
+          for imagen in "$IMAGEN" "$REPO_IMAGEN:$ENTORNO"; do
+            for intento in 1 2 3; do
+              docker push "$imagen" && break
+              if [[ "$intento" == 3 ]]; then echo "::error::No se pudo publicar $imagen tras 3 intentos."; exit 1; fi
+              echo "::warning::Falló docker push de $imagen (intento $intento de 3); reintento en 15 s."
+              sleep 15
+            done
+          done
 
       - name: Desplegar en Render
         id: desplegar
@@ -116,10 +133,13 @@ jobs:
           if [[ "$ENTORNO" == "produccion" ]]; then export RENDER_HOOK="$HOOK_PRODUCCION" RENDER_URL="$URL_PRODUCCION"
           else export RENDER_HOOK="$HOOK_STAGING" RENDER_URL="$URL_STAGING"; fi
           if [[ -z "$RENDER_HOOK" || -z "$RENDER_URL" ]]; then
-            echo "::warning::La imagen $IMAGEN quedó publicada, pero el servicio de Render de $ENTORNO no está configurado (faltan su deploy hook o su URL)."
+            msg="La imagen $IMAGEN quedó publicada, pero el servicio de Render de $ENTORNO no está configurado (faltan su deploy hook o su URL)."
+            if [[ "$ENTORNO" == "produccion" ]]; then echo "::error::$msg"; exit 1; fi
+            echo "::warning::$msg"
             exit 0
           fi
-          python src/desplegar_render.py --imagen "$IMAGEN" --version "$MODELO_VERSION" --exportado "$MODELO_EXPORTADO"
+          deriva=(); if [[ "$EXIGIR_DERIVA" == "false" ]]; then deriva=(--no-exigir-deriva); fi
+          python src/desplegar_render.py --imagen "$IMAGEN" --version "$MODELO_VERSION" --exportado "$MODELO_EXPORTADO" "${deriva[@]}"
 
       - name: Marcar la versión de producción en el registro
         if: env.ENTORNO == 'produccion' && steps.desplegar.outputs.version != ''
@@ -130,13 +150,19 @@ jobs:
           python - <<'EOF'
           import os
           from datetime import datetime, timezone
-          from comun import cargar_params, configurar_mlflow
+          from comun import (ALIAS_PREPRODUCCION, ALIAS_PRODUCCION, cargar_params, configurar_mlflow,
+                             estados_al_desplegar, version_con_alias)
           params = cargar_params()
           cliente = configurar_mlflow(params)
           nombre, v = params["modelo"]["nombre_registro"], os.environ["MODELO_VERSION"]
-          cliente.set_registered_model_alias(nombre, "produccion", v)
+          numero = lambda alias: getattr(version_con_alias(cliente, nombre, alias), "version", None)
+          estados = estados_al_desplegar(v, numero(ALIAS_PRODUCCION), numero(ALIAS_PREPRODUCCION))
+          cliente.set_registered_model_alias(nombre, ALIAS_PRODUCCION, v)
           cliente.set_model_version_tag(nombre, v, "desplegada_utc", datetime.now(timezone.utc).isoformat(timespec="seconds"))
           cliente.set_model_version_tag(nombre, v, "despliegue_evidencia", os.environ["URL_EJECUCION"])
+          for version, estado in estados.items():
+              cliente.set_model_version_tag(nombre, version, "estado", estado)
+              print(f"Etiqueta 'estado' de la versión {version}: {estado}")
           print(f"Alias 'produccion' en la versión {v}")
           EOF
 

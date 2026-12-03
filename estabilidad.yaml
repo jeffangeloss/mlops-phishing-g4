@@ -1,0 +1,9 @@
+# Semillas del análisis de estabilidad (src/estabilidad.py y workflow estabilidad.yml).
+# Van aparte de params.yaml para que ajustarlas no dispare el entrenamiento continuo (CT).
+# Eje A: varía la semilla de CatBoost y deja la de la partición de validación en la de
+# params.yaml (42). Eje B: varía la semilla de la partición de validación, que elige el umbral,
+# y deja la de CatBoost en la de params.yaml (42). La combinación 42/42 se entrena una sola vez,
+# así que son 9 entrenamientos. La partición de prueba no cambia (particion.semilla de params.yaml):
+# legitimas_con_ruta.csv se construyó excluyendo los dominios de esa prueba.
+semillas_modelo: [42, 7, 13, 21, 99]
+semillas_validacion: [42, 7, 13, 21, 99]

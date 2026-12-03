@@ -7,12 +7,12 @@ Reúne lo que registran GitHub Actions y el registro de modelos, sin transcribir
   registro de cada CD toma además el entorno, la versión desplegada y cuánto tarda Render
   desde el deploy hook hasta servir la imagen nueva, y marca como reversión el despliegue
   de una versión menor que la anterior del mismo entorno. Solo cuentan en las medianas los
-  despliegues verificados por la marca exportado_utc; el primer CD, anterior a esa
-  verificación (PR #13), queda listado pero fuera de las cifras. De cada aprobación G6 toma
-  la decisión o el motivo del rechazo.
+  despliegues verificados por la marca exportado_utc; un CD sin esa verificación queda
+  listado pero fuera de las cifras. De cada aprobación G6 toma la decisión o el motivo
+  del rechazo.
 - Del registro de modelos de MLflow (DagsHub): las versiones, su linaje completo
   (comun.linaje_completo), sus compuertas, su entorno y la huella de sus predicciones, que
-  delata las corridas que se reproducen bit a bit.
+  delata las corridas que se reproducen hasta 12 decimales.
 
 Escribe resultados/metricas_pipeline.json y docs/escenario_automatizado.md, que la línea
 base (docs/linea_base.md) usa como columna «después». El informe toma de ahí sus cifras.
@@ -76,7 +76,7 @@ def analizar_despliegue(log: str) -> dict | None:
     return {"entorno": entorno, "imagen": re.search(r"despliegue de (\S+) \(HTTP", hook).group(1),
             "version": int(re.search(r"sirve la versión (\d+)", linea).group(1)),
             "segundos_render": round((_instante(linea) - _instante(hook)).total_seconds(), 1),
-            # Desde el PR #13, el CD exige la misma exportación (exportado_utc) y la imprime.
+            # El CD exige la misma exportación (exportado_utc) y la imprime.
             "verificado": any(re.search(r"/salud: .*exportado \d{4}-", l) for l in lineas)}
 
 
@@ -93,8 +93,16 @@ def marcar_despliegues(despliegues: list[dict]) -> list[dict]:
     return marcados
 
 
+def texto_detenidas(rechazadas: list[str], total: int) -> str:
+    """Cuántas versiones detienen G3 a G5 y cuáles son, sin confundir el número de versión con un total."""
+    if not rechazadas:
+        return "ninguna"
+    nombres = ", ".join(rechazadas[:-1]) + " y " + rechazadas[-1] if len(rechazadas) > 1 else rechazadas[0]
+    return f"{len(rechazadas)} de {total} ({'versión' if len(rechazadas) == 1 else 'versiones'} {nombres})"
+
+
 def grupos_reproducidos(versiones: list[dict]) -> list[list[str]]:
-    """Versiones que comparten la huella de sus probabilidades de prueba (idénticas bit a bit)."""
+    """Versiones que comparten la huella de sus probabilidades de prueba (idénticas hasta 12 decimales)."""
     grupos: dict[str, list[str]] = {}
     for v in versiones:
         if v.get("huella_predicciones"):
@@ -198,7 +206,8 @@ def documento(repo: str, por_wf: dict, desp: list[dict], versiones: list[dict], 
         f"{coma(r_desp['max_min'])}) en {r_desp['n']} despliegues verificados, desde el pedido hasta que el servicio "
         f"sirve la imagen nueva. Render tarda una mediana de "
         f"{coma(round(statistics.median(render), 1) if render else None)} s desde el deploy hook"
-        + (f". Queda fuera {sin_verificar} despliegue anterior a la verificación de la imagen" if sin_verificar else "")
+        + (f". {'Queda fuera 1 despliegue' if sin_verificar == 1 else f'Quedan fuera {sin_verificar} despliegues'} "
+           "sin verificación de la imagen" if sin_verificar else "")
         + " | Ejecuciones del workflow CD |",
         "| Tiempo de reversión a la versión anterior | " + (
             "; ".join(f"{coma(d['minutos_total'])} min en {d['entorno']}, de la versión {d['version_previa']} a la {d['version']} "
@@ -210,10 +219,10 @@ def documento(repo: str, por_wf: dict, desp: list[dict], versiones: list[dict], 
         "su curva de umbral y su matriz de confusión | Registro de modelos |",
         "| Corridas repetidas con predicciones idénticas | " + (
             "; ".join(f"versiones {lista(g)}" for g in grupos) or "ninguna") +
-        ", con las probabilidades de prueba idénticas bit a bit | Etiqueta `huella_predicciones` |",
-        f"| Versiones detenidas por las compuertas G3 a G5 | {lista(rechazadas) or 'ninguna'} | Etiqueta "
+        ", con las probabilidades de prueba idénticas hasta 12 decimales | Etiqueta `huella_predicciones` |",
+        f"| Versiones detenidas por las compuertas G3 a G5 | {texto_detenidas(rechazadas, len(versiones))} | Etiqueta "
         "`compuertas_automaticas` |",
-        "| Decisiones de G6 | " + ("; ".join(f"ejecución {c['id']} ({c['inicio'][:10]}): {c['motivo'] or c['resultado']}"
+        "| Decisiones de G6 | " + ("; ".join(f"ejecución {c['id']} ({c['inicio'][:10]}): {(c['motivo'] or c['resultado']).rstrip('.')}"
                                             for c in por_wf["aprobacion.yml"]) or "ninguna")
         + " | Ejecuciones del workflow Aprobación G6 |", "",
         "## Ejecuciones de GitHub Actions", "",
@@ -229,7 +238,7 @@ def documento(repo: str, por_wf: dict, desp: list[dict], versiones: list[dict], 
                "| Inicio (UTC) | Entorno | Versión | Tipo | Imagen | Imagen verificada | Total (min) | Render (s) | Ejecución |",
                "|---|---|---|---|---|---|---|---|---|"]
     lineas += [f"| {d['inicio']} | {d['entorno']} | {d['version']} | {d['tipo']} | `{d['imagen'].split(':')[-1]}` | "
-               f"{'sí' if d['verificado'] else 'no (anterior al PR #13)'} | {coma(d['minutos_total'])} | "
+               f"{'sí' if d['verificado'] else 'no'} | {coma(d['minutos_total'])} | "
                f"{coma(d['segundos_render'])} | [{d['ejecucion']}]({d['url']}) |" for d in desp]
     lineas += ["", "## Versiones del registro de modelos", "",
                "| Versión | Origen | Commit | Datos | Sistema | Huella de predicciones | Recall | Umbral | G3 a G5 | G6 | "

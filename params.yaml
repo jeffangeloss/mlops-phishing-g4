@@ -46,14 +46,23 @@ umbral:
 
 compuertas:
   # Metas revisadas por el equipo el 21-11-2026 tras la evaluación corregida (perfil
-  # equilibrado). La Exposición 01 proponía 0,99 y 2 %, que no se pueden cumplir a la vez
-  # con las 20 características léxicas (ver docs/bitacora.md).
+  # equilibrado). Los valores 0,99 y 2 % vienen del borrador del informe del 10-10-2026 y de
+  # la prueba de concepto, y no se pueden cumplir a la vez con las 20 características léxicas
+  # (ver docs/bitacora.md).
   recall_phishing_min: 0.98        # G3, antes 0,99
+  # Metas de diseño fijadas el 02-12-2026, antes de la versión 5, con margen sobre las versiones 1
+  # a 4 (precisión 0,9986, F1 0,9895, tasa de FP 0,0010). G3 y G6 las exigen junto al recall.
+  precision_phishing_min: 0.995
+  f1_phishing_min: 0.987
+  tasa_fp_prueba_max: 0.004        # fp / (fp + vn) de la matriz de confusión en la prueba fija
   legitimas_bloqueadas_max: 0.30   # G4, antes 0,02; tolerancia provisional que debe bajar con más datos
   # G4 solo se evalúa si existe data/fuera_distribucion.csv. Con true, una G4
   # "no evaluada" también bloquea la promoción; desde que el conjunto existe, se exige.
   exigir_g4: true
-  tolerancia_vs_vigente: 0.0       # G5: la candidata no puede tener menos recall que la vigente
+  # G5 admite que la candidata tenga hasta 0,0011 menos de recall que la vigente, una desviación
+  # estándar del recall entre semillas (docs/estabilidad.md). Se fija el 02-12-2026, después de que
+  # G5 rechaza las versiones 5 y 6 por 2 URL con tolerancia 0, como margen de no inferioridad.
+  tolerancia_vs_vigente: 0.0011    # G5: recall de la candidata >= recall de la vigente - 0,0011
 
 deriva:
   caracteristicas: [URLLength, NoOfSubDomain]

@@ -1,6 +1,8 @@
 """Pruebas del resumen de cifras del escenario automatizado (sin red)."""
-from metricas_pipeline import (analizar_despliegue, coma, disparo, grupos_reproducidos, marcar_despliegues, motivo_g6,
-                               resumen_minutos)
+from collections import defaultdict
+
+from metricas_pipeline import (analizar_despliegue, coma, disparo, documento, grupos_reproducidos, marcar_despliegues,
+                               motivo_g6, resumen_minutos)
 
 LOG_CD = """2026-11-22T17:30:22.1335695Z   ENTORNO: staging
 2026-11-22T17:32:41.1073647Z [desplegar] Render aceptó el despliegue de ghcr.io/u/mlops-phishing-api:v8-7875dec (HTTP 200); esperando ...
@@ -9,7 +11,7 @@ LOG_CD = """2026-11-22T17:30:22.1335695Z   ENTORNO: staging
 2026-11-22T17:33:21.5656710Z [desplegar] En línea: https://x.onrender.com sirve la versión 8
 """
 
-# Primer CD, antes de la corrección del PR #13: comprobaba solo la versión, no la exportación.
+# CD que comprobaba solo la versión, no la exportación.
 LOG_SIN_VERIFICAR = """2026-11-21T23:33:40.0000000Z   ENTORNO: staging
 2026-11-21T23:35:59.1000000Z [desplegar] Render aceptó el despliegue de ghcr.io/u/mlops-phishing-api:v8-80014d4 (HTTP 200); esperando ...
 2026-11-21T23:35:59.3000000Z   /salud: versión 8, estado ok
@@ -86,3 +88,25 @@ def test_coma_decimal():
     assert coma(0.9805) == "0,9805"
     assert coma(8) == "8"
     assert coma(None) == "sin dato"
+
+
+def test_el_informe_cuenta_los_despliegues_sin_verificar_en_singular_y_plural():
+    def desp(verificado):
+        return {"verificado": verificado, "minutos_total": 3.0, "segundos_render": 90.0, "tipo": "nuevo",
+                "inicio": "2026-11-22T17:30:22Z", "entorno": "staging", "version": 8, "imagen": "ghcr.io/u/api:v8",
+                "ejecucion": 1, "url": "u"}
+
+    def texto(*marcas):
+        return documento("u/r", defaultdict(list), [desp(m) for m in marcas], [], "hoy")
+
+    assert "sin verificación de la imagen" not in texto(True)
+    assert "Queda fuera 1 despliegue sin verificación de la imagen |" in texto(True, False)
+    assert "Quedan fuera 2 despliegues sin verificación de la imagen |" in texto(False, True, False)
+    assert "| `v8` | no |" in texto(True, False)
+
+
+def test_versiones_detenidas_dice_cuantas_y_cuales():
+    from metricas_pipeline import texto_detenidas
+    assert texto_detenidas([], 4) == "ninguna"
+    assert texto_detenidas(["5"], 5) == "1 de 5 (versión 5)"
+    assert texto_detenidas(["5", "6"], 6) == "2 de 6 (versiones 5 y 6)"

@@ -1,0 +1,68 @@
+{
+  "version_modelo": "4",
+  "commit_entrenamiento": "054bf28b3aeb3a322f53f439b907340bed0b929c",
+  "run_id": "711d6c10966643b88841015b2e5c5ab2",
+  "huella_datos_sha256": "92c4add356576043fd0141b18233f0b6e675e9987a3437b781f64c44188b7702",
+  "filas_ajuste": 191880,
+  "filas_validacion": 21321,
+  "filas_prueba": 47159,
+  "referencia_deriva": {
+    "columnas": {
+      "URLLength": {
+        "bordes": [
+          22.0,
+          24.0,
+          26.0,
+          28.0,
+          30.0,
+          32.0,
+          36.0,
+          46.0,
+          68.0
+        ],
+        "conteos": [
+          16151,
+          17587,
+          20529,
+          22036,
+          18983,
+          15510,
+          20798,
+          21349,
+          19747,
+          19190
+        ]
+      },
+      "NoOfSubDomain": {
+        "bordes": [
+          0.5,
+          1.5,
+          2.5,
+          3.5,
+          4.5,
+          5.5,
+          6.5,
+          7.5,
+          9.0
+        ],
+        "conteos": [
+          13380,
+          144916,
+          28266,
+          3927,
+          1125,
+          243,
+          13,
+          5,
+          2,
+          3
+        ]
+      }
+    },
+    "minimo_muestras": 100,
+    "umbrales": {
+      "revision": 0.1,
+      "alerta": 0.25
+    }
+  }
+}

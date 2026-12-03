@@ -1,0 +1,61 @@
+# Estabilidad de los resultados: entrena 9 veces el mismo modelo cambiando la semilla de CatBoost
+# (eje A) o la de la partición de validación que elige el umbral (eje B), con la partición de
+# prueba fija, y reporta por métrica (umbral, recall, precisión, F1, FN, FP y G4) la media, la
+# desviación, el mínimo y el máximo.
+# Las semillas están en estabilidad.yaml. Solo corre a pedido (Actions, Run workflow).
+# No usa MLflow, así que no gasta corridas del plan gratuito de DagsHub ni toca el registro de modelos.
+name: Estabilidad
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: estabilidad
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  estabilidad:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DAGSHUB_USER: ${{ vars.DAGSHUB_USER }}
+      DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+
+      - name: Instalar dependencias fijadas
+        run: python -m pip install --require-hashes --only-binary ':all:' --no-binary antlr4-python3-runtime -r requirements-dev.lock
+
+      - name: Credenciales del remoto de DVC
+        run: |
+          dvc remote modify origin --local auth basic
+          dvc remote modify origin --local user "$DAGSHUB_USER"
+          dvc remote modify origin --local password "$DAGSHUB_TOKEN"
+
+      - name: Descargar los datos versionados (dvc pull)
+        run: dvc pull data/raw/PhiUSIIL_Phishing_URL_Dataset.csv.dvc data/raw/legitimas_con_ruta.csv.dvc data/fuera_distribucion.csv.dvc
+
+      - name: Compuerta G1 (contrato de datos)
+        run: python src/datos.py
+
+      - name: Estabilidad (9 entrenamientos)
+        run: python src/estabilidad.py
+
+      - name: Guardar los resultados
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: estabilidad-${{ github.run_number }}
+          path: |
+            resultados/estabilidad.json
+            resultados/estabilidad.md
+          if-no-files-found: warn
