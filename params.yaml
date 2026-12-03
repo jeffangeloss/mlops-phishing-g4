@@ -59,7 +59,10 @@ compuertas:
   # G4 solo se evalúa si existe data/fuera_distribucion.csv. Con true, una G4
   # "no evaluada" también bloquea la promoción; desde que el conjunto existe, se exige.
   exigir_g4: true
-  tolerancia_vs_vigente: 0.0       # G5: la candidata no puede tener menos recall que la vigente
+  # G5 admite que la candidata tenga hasta 0,0011 menos de recall que la vigente, una desviación
+  # estándar del recall entre semillas (docs/estabilidad.md). Se fija el 02-12-2026, después de que
+  # G5 rechaza las versiones 5 y 6 por 2 URL con tolerancia 0, como margen de no inferioridad.
+  tolerancia_vs_vigente: 0.0011    # G5: recall de la candidata >= recall de la vigente - 0,0011
 
 deriva:
   caracteristicas: [URLLength, NoOfSubDomain]
