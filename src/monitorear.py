@@ -12,7 +12,8 @@ Lo corre el workflow monitoreo.yml (todos los días y a pedido) contra el servic
    vez; si el 429 se repite, lo cuenta aparte como "limitada" y lo reporta como problema de
    configuración, no como falla del servicio.
 3. Lee /metricas (src/metricas_servicio.py), con el volumen, los errores y la latencia
-   medidos dentro del servicio, sin la red. Consulta /deriva para reportar cambios en las entradas.
+   medidos dentro del servicio, sin la red. Consulta /deriva para reportar cambios en las entradas;
+   en producción, que la deriva no se mida (sin_referencia, desactivada o sin_endpoint) también es problema.
 4. Compara las cifras con los umbrales de monitoreo.yaml, escribe el resumen de la ejecución
    y resultados/monitoreo.json, y termina con error si algún indicador supera su umbral. El
    workflow queda entonces en rojo y GitHub lo avisa por correo.
@@ -78,9 +79,14 @@ def cargar_umbrales(ruta: Path = RAIZ / "monitoreo.yaml") -> dict:
     return yaml.safe_load(ruta.read_text(encoding="utf-8"))
 
 
+ESTADOS_DERIVA_NO_MEDIDA = ("sin_referencia", "desactivada", "sin_endpoint")
+
+
 def evaluar(metricas: dict, sonda: dict, arranque_s: float | None, umbrales: dict,
-            deriva: dict | None = None) -> list[dict]:
-    """Indicadores que superan su umbral. Una lista vacía significa que el servicio está sano."""
+            deriva: dict | None = None, entorno: str | None = None) -> list[dict]:
+    """Indicadores que superan su umbral. Una lista vacía significa que el servicio está sano.
+
+    En producción, una deriva que el servicio no mide también cuenta como problema."""
     problemas = []
 
     def problema(indicador, valor, umbral, mensaje=None):
@@ -103,6 +109,9 @@ def evaluar(metricas: dict, sonda: dict, arranque_s: float | None, umbrales: dic
                  f"PSI máximo sobre {deriva['muestras']} solicitudes.")
     elif situacion_deriva == "indisponible":
         problema("monitoreo_deriva", situacion_deriva, "disponible")
+    elif entorno == "produccion" and situacion_deriva in ESTADOS_DERIVA_NO_MEDIDA:
+        problema("deriva_no_medida", situacion_deriva, "medida",
+                 f"Producción no mide la deriva de las entradas (estado {situacion_deriva}).")
     pred = metricas.get("rutas", {}).get("/predecir")
     if not pred or not pred["solicitudes"]:
         problema("solicitudes_predecir", 0, "al menos 1")
@@ -237,7 +246,7 @@ def main():
         "enviadas": 0, "fallidas": 0, "limitadas": 0, "latencia_cliente_ms": {"p50": None, "max": None}}
     metricas = pedir_json(f"{base}/metricas")[1] if arranque_s is not None else {}
     deriva = consultar_deriva(base) if arranque_s is not None else {}
-    problemas = evaluar(metricas, sonda, arranque_s, umbrales, deriva)
+    problemas = evaluar(metricas, sonda, arranque_s, umbrales, deriva, args.entorno)
 
     texto = resumen_md(args.entorno, base, arranque_s, salud, sonda, metricas, umbrales, problemas, deriva)
     print(texto)

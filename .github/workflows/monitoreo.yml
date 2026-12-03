@@ -4,6 +4,8 @@
 # el servicio calcula desde su arranque: volumen, errores del servidor y del cliente, y
 # latencia p50, p95 y p99 por ruta. Si la disponibilidad, la latencia o la tasa de errores
 # superan los umbrales de monitoreo.yaml, el workflow queda en rojo y GitHub avisa por correo.
+# También lee /deriva: queda en rojo con una alerta de deriva o si la medición no está disponible,
+# y en produccion también si la deriva no se mide (sin referencia, desactivada o sin endpoint).
 #
 # Corre una vez al día, para no gastar las horas del plan gratuito de Render: un ping cada
 # 15 minutos mantendría el servicio siempre despierto y consumiría casi las 750 horas del

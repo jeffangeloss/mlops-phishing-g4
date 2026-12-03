@@ -136,3 +136,29 @@ def test_el_resumen_muestra_las_limitadas_y_el_mensaje_del_problema():
     problemas = evaluar(resumen(), s, 40.0, UMBRALES)
     texto = resumen_md("staging", "http://x", 40.0, {}, s, {"rutas": {}}, UMBRALES, problemas)
     assert "4 limitadas (429)" in texto and "sonda_limitada_429: 4" in texto and "LIMITE_SOLICITUDES_POR_MINUTO" in texto
+
+
+@pytest.mark.parametrize("estado", ["sin_referencia", "desactivada", "sin_endpoint"])
+def test_produccion_no_acepta_que_la_deriva_no_se_mida(estado):
+    problemas = evaluar(resumen(), sonda(), 40.0, UMBRALES, deriva={"estado": estado}, entorno="produccion")
+    assert indicadores(problemas) == {"deriva_no_medida"}
+    assert problemas[0]["valor"] == estado and estado in problemas[0]["mensaje"]
+    texto = resumen_md("produccion", "http://x", 40.0, {}, {**sonda(), "latencia_cliente_ms": {"p50": 1, "max": 2}},
+                       {"rutas": {}}, UMBRALES, problemas, {"estado": estado})
+    assert f"Producción no mide la deriva de las entradas (estado {estado})" in texto
+
+
+@pytest.mark.parametrize("estado", ["sin_referencia", "desactivada", "sin_endpoint"])
+@pytest.mark.parametrize("entorno", ["staging", None])
+def test_staging_y_sin_entorno_aceptan_la_deriva_no_medida(estado, entorno):
+    assert evaluar(resumen(), sonda(), 40.0, UMBRALES, deriva={"estado": estado}, entorno=entorno) == []
+
+
+def test_alerta_e_indisponible_siguen_igual_en_produccion_y_en_staging():
+    alerta = {"estado": "alerta", "muestras": 100, "umbrales": {"alerta": 0.25},
+              "resultados": [{"caracteristica": "URLLength", "psi": 0.32}]}
+    for entorno in ("produccion", "staging", None):
+        assert indicadores(evaluar(resumen(), sonda(), 40.0, UMBRALES, deriva=alerta, entorno=entorno)) \
+            == {"deriva_entradas"}
+        assert indicadores(evaluar(resumen(), sonda(), 40.0, UMBRALES, deriva={"estado": "indisponible"},
+                                   entorno=entorno)) == {"monitoreo_deriva"}
