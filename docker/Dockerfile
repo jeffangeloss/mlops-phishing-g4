@@ -30,7 +30,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-# Usuario sin privilegios (UID 1000, el que espera Hugging Face Spaces).
+# Usuario sin privilegios (UID 1000).
 RUN useradd --create-home --uid 1000 servicio
 WORKDIR /app
 
